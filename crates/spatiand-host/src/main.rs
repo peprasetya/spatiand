@@ -511,8 +511,7 @@ fn run_host(
     }
     // An X server for applications that only speak X11 — Firestorm, and most games.
     if renderer.is_some() {
-        host.x_server = xwayland::start(&display.handle(), &event_loop.handle());
-        host.x11_display = host.x_server.as_ref().map(|x| x.number);
+        xwayland::begin(&mut host);
     }
     let mut composer = Composer::new();
 
@@ -2056,9 +2055,10 @@ fn launch_app(host: &mut state::Host, entry: &spatiand_stream::App) -> Result<()
     if started_without_glasses {
         sound.push(("SPATIAND_GLASSES".into(), "0".into()));
     }
+    let x11 = xwayland::for_an_application(host);
     let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
     let key = host.keys.cut(&entry.id);
-    let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())
+    let launched = apps::launch(entry, &host.socket_name, x11, &sound, pose, host.links.as_mut(), key.as_deref())
         .map_err(|e| format!("could not start {}: {e}", entry.id))?;
     host.started.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));

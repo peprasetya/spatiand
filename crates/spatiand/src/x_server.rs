@@ -116,6 +116,19 @@ pub fn after<D>(ended: Option<Running<D>>, start: impl FnOnce() -> Option<Runnin
     None
 }
 
+/// **Whether one is tried again where there is none any more**, for an application that is being started: it ended twice within
+/// [`LASTED`], or could not start, which was the end of X11 until the program was restarted. Tried by an application's start and
+/// nothing else, and as long after the last try as one has to last, so one that cannot live here is not started over and over.
+/// `tried` is when one was last tried, or last ended: none, in a program that starts none.
+pub fn again<D>(there_is: &Option<Running<D>>, tried: &mut Option<Instant>) -> bool {
+    let again = there_is.is_none() && tried.is_some_and(|at| at.elapsed() >= LASTED);
+    if again {
+        log::info!("no X server is left: one is tried again, for the application being started");
+        *tried = Some(Instant::now());
+    }
+    again
+}
+
 /// **What is down in the X server.** It has one keyboard for all its windows, and has a key down until
 /// it is told that it came up. A window that closes takes its surface with it, and with that the way
 /// smithay has of telling: a dialog answered with Enter was gone at the press, the keyboard went on to

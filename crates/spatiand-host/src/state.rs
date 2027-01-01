@@ -204,6 +204,8 @@ pub struct Host {
     pub x11_display: Option<u32>,
     /// And itself, for as long as it is wanted.
     pub x_server: Option<crate::xwayland::Running>,
+    /// When one was last tried, or last ended ([`crate::xwayland::for_an_application`]). None in a host that starts none.
+    pub x_server_tried: Option<std::time::Instant>,
     /// Pointer buttons a session has pressed and not released, so they can be let go of if
     /// it leaves while one is down. See `input::release_everything`.
     pub held_buttons: Vec<u32>,
@@ -378,6 +380,7 @@ impl Host {
             xwayland_shell_state,
             x11_display: None,
             x_server: None,
+            x_server_tried: None,
             held_buttons: Vec::new(),
             x11_typed: None,
             pointer_last: None,

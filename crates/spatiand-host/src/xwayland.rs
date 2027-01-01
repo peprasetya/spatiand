@@ -45,6 +45,22 @@ pub fn start(
     })
 }
 
+/// Have an X server for the host's applications, and its number.
+pub fn begin(host: &mut Host) {
+    host.x_server_tried = Some(std::time::Instant::now());
+    host.x_server = start(&host.display_handle, &host.loop_handle);
+    host.x11_display = host.x_server.as_ref().map(|x| x.number);
+}
+
+/// The X server's number for an application that is being started. Where there is none any more, one is tried again
+/// ([`crate::x_server::again`]).
+pub fn for_an_application(host: &mut Host) -> Option<u32> {
+    if crate::x_server::again(&host.x_server, &mut host.x_server_tried) {
+        begin(host);
+    }
+    host.x11_display
+}
+
 impl XWaylandShellHandler for Host {
     fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
         &mut self.xwayland_shell_state
@@ -235,6 +251,7 @@ impl XwmHandler for Host {
         // What was copied in one of them cannot be pasted any more.
         self.cleared_selection(xwm, SelectionTarget::Clipboard);
         // (The window manager stays until the next is there: what was being pasted asks for it still.)
+        self.x_server_tried = Some(std::time::Instant::now());
         self.x_server = crate::x_server::after(self.x_server.take(), || start(&self.display_handle, &self.loop_handle));
         self.x11_display = self.x_server.as_ref().map(|x| x.number);
     }
@@ -266,12 +283,12 @@ fn grant<E: std::fmt::Display>(
 
 /// What to put in an application's environment so it can reach the X server, while still
 /// preferring Wayland where its toolkit can. See Spatiand's `xwayland::client_environment`.
+///
+/// Where there is none, that is said too: what this host was itself started with may name the X server of the computer's own
+/// desktop, and what it starts would open there.
 pub fn client_environment(display_number: Option<u32>) -> Vec<(String, String)> {
-    let Some(number) = display_number else {
-        return Vec::new();
-    };
     vec![
-        ("DISPLAY".to_string(), format!(":{number}")),
+        ("DISPLAY".to_string(), display_number.map(|number| format!(":{number}")).unwrap_or_default()),
         ("QT_QPA_PLATFORM".to_string(), "wayland;xcb".to_string()),
         ("GDK_BACKEND".to_string(), "wayland,x11".to_string()),
     ]
@@ -448,6 +465,17 @@ mod tests {
         asked(&[&[23, 0, 2, 0], &clipboard]) != [0; 4]
     }
 
+    /// The X server of this number, which a test has started, ends by itself.
+    fn ends(number: u32) {
+        // The one on the number that this process has the lock of.
+        let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
+        assert_eq!(lock.trim(), std::process::id().to_string());
+        let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
+        let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
+        // SAFETY: the server that this test has started.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    }
+
     /// **An X server that ends takes its windows out of the room**, and the next application finds another, which has the
     /// clipboard too. What was copied in the one that has gone is on offer to nobody.
     #[test]
@@ -462,15 +490,6 @@ mod tests {
         let first = number_of(&played.host).expect("a server");
         let program = a_program(first);
         played.until("its window is here", |host| host.windows.len() == 1);
-        let ends = |number: u32| {
-            // The one on the number that this test has the lock of.
-            let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
-            assert_eq!(lock.trim(), std::process::id().to_string());
-            let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
-            let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
-            // SAFETY: the server that this test has started.
-            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        };
         // It has copied something.
         const TEXT: &str = "text/plain;charset=utf-8";
         let (out, _said) = tokio::sync::mpsc::unbounded_channel();
@@ -499,6 +518,49 @@ mod tests {
         ends(second);
         played.until("that has gone too", |host| host.windows.is_empty() && host.x11_display.is_none());
         assert!(played.host.x_server.is_none());
+    }
+
+    /// **A host left without an X server has one for the next application that is started**: two ends within ten seconds were
+    /// the end of X11 until the host was restarted.
+    #[test]
+    fn a_host_left_without_an_x_server_has_one_for_the_next_application() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let place = std::env::temp_dir().join(format!("host-next-x-{}", std::process::id()));
+        // An application that writes down which X server it was given.
+        let started = |played: &mut played::Played| {
+            let mut app = spatiand_stream::App::new("one", "One", "/bin/sh");
+            app.args = vec!["-c".into(), "echo \"$DISPLAY\" > \"$0.new\" && mv \"$0.new\" \"$0\"".into(), place.display().to_string()];
+            crate::launch_app(&mut played.host, &app).expect("started");
+            played.until("it has written", |_| place.exists());
+            let given = std::fs::read_to_string(&place).unwrap();
+            std::fs::remove_file(&place).unwrap();
+            given.trim().strip_prefix(':').and_then(|number| number.parse::<u32>().ok())
+        };
+        let mut played = played::a_host();
+        begin(&mut played.host);
+        let first = played.host.x11_display.expect("a server");
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        assert_eq!(started(&mut played), Some(first), "the one there is");
+        let xwm = |host: &Host| host.xwm.as_ref().map(|wm| wm.id());
+        let was = xwm(&played.host);
+        ends(first);
+        played.until("it is known to have ended", |host| host.x_server.is_none());
+        assert_eq!(started(&mut played), None, "nor is it sent to this computer's own desktop");
+        assert!(client_environment(None).contains(&("DISPLAY".into(), String::new())));
+        assert!(played.host.x_server.is_none(), "not over and over");
+        // Ten seconds later.
+        *played.host.x_server_tried.as_mut().unwrap() -= LASTED;
+        let second = started(&mut played).expect("another");
+        assert_eq!(played.host.x11_display, Some(second));
+        played.until("it is ready", |host| xwm(host) != was);
+        let _program = a_program(second);
+        played.until("its window", |host| host.windows.len() == 1);
+        // And a host that starts none is not given one.
+        let mut without = played::a_host();
+        assert_eq!(for_an_application(&mut without.host), None);
+        assert!(without.host.x_server.is_none());
     }
 
     /// **One that ends before it is ready** -- it finds no `xkbcomp`, or no GPU that it can use -- is said to have

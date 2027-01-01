@@ -76,15 +76,10 @@ pub fn start(state: &mut Spatiand) -> Option<u32> {
     state.x11_display
 }
 
-/// The X server's number for an application that is being started. **Where there is none any more, one is
-/// tried again**: it ended twice within [`crate::x_server::LASTED`], or could not start, which was the end
-/// of X11 until the room was restarted. Tried by an application's start and nothing else, and as long
-/// after the last try as one has to last, so one that cannot live here is not started over and over.
+/// The X server's number for an application that is being started. Where there is none any more, one is tried again
+/// ([`crate::x_server::again`]).
 pub fn for_an_application(state: &mut Spatiand) -> Option<u32> {
-    let again = state.x_server.is_none() && state.x_server_tried.is_some_and(|at| at.elapsed() >= crate::x_server::LASTED);
-    if again {
-        log::info!("no X server is left: one is tried again, for the application being started");
-        state.x_server_tried = Some(std::time::Instant::now());
+    if crate::x_server::again(&state.x_server, &mut state.x_server_tried) {
         state.x_server = run(state);
         let number = state.x_server.as_ref().map(|x| x.number);
         state.x11_display_is(number);
