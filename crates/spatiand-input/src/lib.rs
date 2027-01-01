@@ -20,6 +20,7 @@
 //! * [`trigger`] — an analogue trigger read as a button.
 //! * [`takeover`] — the feature reports that claim the device. The only part that must talk
 //!   to a real controller.
+//! * [`handed`] — the pads an app reads and hands over, where the room cannot: Android and the Mac.
 //! * [`touch`] — a touchscreen, via evdev. The one device here the kernel already decodes
 //!   properly, and the only one found by capability rather than by vendor id.
 //!
@@ -31,6 +32,7 @@ use spatiand_hmd::hid::{self, HidDevice};
 
 pub mod gamepad;
 pub mod gesture;
+pub mod handed;
 pub mod haptics;
 pub mod layout;
 pub mod menu_wheel;

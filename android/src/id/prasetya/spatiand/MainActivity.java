@@ -820,6 +820,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                 SensorEventListener listener = new SensorEventListener() {
                     @Override
                     public void onSensorChanged(SensorEvent e) {
+                        // One still on its way when the pad went would bring it back.
+                        if (padGyros.get(id) != this) return;
                         Native.padGyro(id, e.values[0], e.values[1], e.values[2]);
                     }
 
