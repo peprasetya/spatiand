@@ -238,7 +238,7 @@ final class GlassesScreen {
     ///
     /// **But first the glasses are asked to plug themselves in again** (2027-01-01): `missing`.
     private var missingSince: Date?
-    private var missingSaid = false
+    private var missingSaid: ReplugRule.Words?
     private var screensAsleep = false
     private let voice = AVSpeechSynthesizer()
 
@@ -307,7 +307,10 @@ final class GlassesScreen {
             // put where nobody can see it (DisplayPrompt.swift): answered for the buddy.
             DisplayPrompt.answerForHeadset()
             missing()
-            if !missingSaid { say("Waiting for the glasses' display") }
+            // (Said of a device that has left since, it is true no longer.)
+            if missingSaid == nil || (missingSaid == .usedElsewhere && !MacHost.shared.attached) {
+                say("Waiting for the glasses' display")
+            }
             return
         }
         stopWaiting()
@@ -320,10 +323,10 @@ final class GlassesScreen {
         // Come by itself as the virtual screen went, they are not asked any more.
         if taken == .letGo { taken = .again }
         came = true
-        if missingSaid { print("glasses: their display came on after all") }
+        if missingSaid != nil { print("glasses: their display came on after all") }
         partSaid = false
         missingSince = nil
-        missingSaid = false
+        missingSaid = nil
         open(on: id)
     }
     private var lastPart = Date.distantPast
@@ -404,7 +407,7 @@ final class GlassesScreen {
                 step(.broughtBack)
                 MacScreens.takeBack()
             case .say(let words):
-                missingSaid = true
+                missingSaid = words
                 sayMissing(words)
             }
         }
@@ -465,6 +468,10 @@ final class GlassesScreen {
         case .replug:
             text = "The glasses are plugged in, but their screen has not come on. Unplug them, and plug them in again."
             short = "The glasses' display has not come on: unplug them and plug them in again"
+        case .usedElsewhere:
+            // (Which device is not at hand here: `MacHost` keeps no name of it.)
+            text = "This Mac's windows are being used on another device."
+            short = "This Mac's windows are being used on another device"
         }
         let done = "done for them: \(taken), open: \(heldSince != nil), a device uses this Mac: \(MacHost.shared.attached)"
         print("glasses: plugged in (USB) for \(Int(ReplugRule.saidIn)) s awake with no display (\(done)\(Self.cable())): \(text)")
@@ -727,7 +734,7 @@ final class GlassesScreen {
         if !ending { MacScreens.takeBack() }
         forgetSteps()
         missingSince = nil
-        missingSaid = false
+        missingSaid = nil
         partSaid = false
         hide()
         if let captured { CGDisplayRelease(captured) }

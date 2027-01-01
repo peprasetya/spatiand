@@ -209,13 +209,23 @@ enum LocalTests {
         check("the change of mode is waited for", replug { $0.taken = .twoEyes; $0.waited = 11 } == .look(1))
         check("no display after it: the virtual screen is let go of", replug { $0.taken = .twoEyes; $0.waited = 12 } == .letGo)
         check("not where there is none, or a device is shown it: that is said, and once", replug { $0.taken = .twoEyes; $0.virtual = false; $0.waited = 12; $0.missing = 30 } == .say(.keptBack)
-            && replug { $0.taken = .twoEyes; $0.virtual = false; $0.waited = 12; $0.missing = 30; $0.said = true } == .look(nil))
+            && replug { $0.taken = .twoEyes; $0.virtual = false; $0.waited = 12; $0.missing = 30; $0.said = .keptBack } == .look(nil))
         check("its going is waited for, not for ever", replug { $0.taken = .letGo; $0.leaving = true; $0.waited = 1 } == .look(4) && replug { $0.taken = .letGo; $0.leaving = true; $0.waited = 5 } == .again)
         check("gone, they are asked once more, asleep or not", replug { $0.taken = .letGo } == .again && replug { $0.taken = .letGo; $0.asleep = true } == .again)
         check("and it is made again whatever came of that", replug { $0.taken = .again; $0.waited = 3 } == .look(9) && replug { $0.taken = .again; $0.waited = 12 } == .bringBack && replug { $0.taken = .again; $0.waited = 12; $0.asleep = true; $0.question = true } == .bringBack)
         check("then what helps is said", replug { $0.taken = .broughtBack; $0.waited = 1; $0.missing = 31 } == .say(.keptBack))
         check("macOS's question is said as that", replug { $0.question = true; $0.missing = 30 } == .say(.question))
-        check("glasses that cannot be asked: the cable", replug { $0.held = false; $0.missing = 30 } == .say(.replug) && replug { $0.left = true; $0.missing = 30 } == .say(.replug))
+        check("glasses that cannot be asked: the cable", replug { $0.held = false; $0.missing = 30 } == .say(.replug))
+        check("left dark while a device uses this Mac: that is said, and no plugging in again", replug { $0.left = true; $0.missing = 30 } == .say(.usedElsewhere)
+            && replug { $0.left = true; $0.held = false; $0.missing = 30 } == .say(.usedElsewhere))
+        check("whatever was done for them before, and whatever macOS asks", replug { $0.left = true; $0.question = true; $0.missing = 30 } == .say(.usedElsewhere)
+            && replug { $0.left = true; $0.taken = .twoEyes; $0.missing = 30 } == .say(.usedElsewhere) && replug { $0.left = true; $0.taken = .broughtBack; $0.missing = 30 } == .say(.usedElsewhere))
+        check("not before its time, nor with the screens asleep, and once", replug { $0.left = true; $0.missing = 29 } == .look(1) && replug { $0.left = true; $0.asleep = true; $0.missing = 99 } == .look(nil)
+            && replug { $0.left = true; $0.missing = 99; $0.said = .usedElsewhere } == .look(nil))
+        check("plugged in by hand, they are the room's whoever uses this Mac", replug { $0.waited = 5; $0.missing = 30 } == .twoEyes)
+        check("that device gone, they are asked, and what helps is said after all", replug { $0.waited = 12; $0.missing = 99; $0.said = .usedElsewhere } == .twoEyes
+            && replug { $0.held = false; $0.missing = 99; $0.said = .usedElsewhere } == .say(.replug) && replug { $0.taken = .broughtBack; $0.missing = 99; $0.said = .usedElsewhere } == .say(.keptBack))
+        check("and the next device is not told of again", replug { $0.left = true; $0.missing = 99; $0.said = .replug } == .look(nil))
         check("opened late, they are asked before anything is said", replug { $0.waited = 2; $0.missing = 31 } == .look(3))
         // A plugging in that nothing cures, second by second: each thing once, in this order.
         var plugged = ReplugRule.Now(), at = 0.0, last = 0.0
@@ -231,7 +241,7 @@ enum LocalTests {
             case .letGo: plugged.taken = .letGo; plugged.virtual = false
             case .again: plugged.taken = .again
             case .bringBack: plugged.taken = .broughtBack; plugged.virtual = true
-            case .say: plugged.said = true
+            case .say(let words): plugged.said = words
             }
             if case .look = step { continue }
             did.append(step)

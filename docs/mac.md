@@ -1165,7 +1165,9 @@ awake and no question of macOS's up:
 Each step once for a plugging in (an unlock counts as one: the glasses are the room's anew; and so does their
 display going after a minute and more of the room on it in two eyes). No step is taken,
 and nothing said, while the Mac's screens sleep; nor a step for glasses left plugged in since before the screens
-last slept while a device uses this Mac, which stay as dark as they were. The second step is not taken while a
+last slept while a device uses this Mac, which stay as dark as they were. **Of those the room says, after the same
+30 s and once, "This Mac's windows are being used on another device"**, and not to plug them in again: nothing is
+wrong with them (the owner, 2027-01-01). Once that device has gone, the steps and the words above are for them too. The second step is not taken while a
 device is shown the virtual screen.
 
 **The price of the second step**, in the failing case only: macOS moves the windows on the virtual screen

@@ -46,8 +46,8 @@ enum ReplugRule {
         var waited: TimeInterval = 0
         /// Seconds their display has been missing with the Mac's screens awake.
         var missing: TimeInterval = 0
-        /// It has been said aloud that they have no display.
-        var said = false
+        /// What has been said aloud of their having no display, if anything.
+        var said: Words?
     }
 
     enum Words: Equatable {
@@ -57,6 +57,8 @@ enum ReplugRule {
         case keptBack
         /// Nothing could be asked of them.
         case replug
+        /// They are `left` dark, as they are meant to be: a device uses this Mac.
+        case usedElsewhere
     }
 
     enum Step: Equatable {
@@ -91,9 +93,12 @@ enum ReplugRule {
                 if now.virtual { return .letGo }
             }
         }
-        // Nothing is left to be done, or nothing can be: said, once.
-        guard !now.said else { return .look(nil) }
+        // Nothing is left to be done, or nothing can be: said, once. (That a device uses this Mac is no longer
+        // so once it has gone, and says nothing of what is wrong with them: what helps is said after it.)
+        if let said = now.said, said != .usedElsewhere || now.left { return .look(nil) }
         guard now.missing >= saidIn else { return .look(saidIn - now.missing) }
+        // Nothing is wrong with these: plugging them in again is no advice for them.
+        if now.left { return .say(.usedElsewhere) }
         if now.question { return .say(.question) }
         return .say(now.taken == .nothing ? .replug : .keptBack)
     }
