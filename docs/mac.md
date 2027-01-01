@@ -861,9 +861,13 @@ timer?" (and 12-08: "could it just check event based?"). macOS is listened to in
   (`ReplugRule`, 2027-01-01, below), the last of them the "no display" warning, once, 30 s on.
 * Sound: ten seconds into an application playing with nothing heard through its tap (then while
   it plays, every ten seconds or so), and the minute a tap rests. (Not for one that is muted or
-  turned down in the room: a quiet moment is no reason to give it the speakers.)
-* Notices: a banner's glance, once, 8 s after it.
+  turned down in the room: a quiet moment is no reason to give it the speakers.) A tap that could not be
+  made again, as the output changed: tried after 1 s, then after twice as long each time, a minute at most,
+  until it is made or its application has no sound open.
+* Notices: a banner's glance, once, 8 s after it, and then that of the next of two or three that came together.
 * Dictation: what is in front is told again half a second after each phrase is typed.
+* (A run of Spatiand with an option, every `--selftest-...` among them, has a pasteboard of its own and never
+  the Mac's: `ClipboardSync.usual`, 2027-01-01.)
 * A copy made while nothing else happens is offered at the next activation, click, Command key or
   focus change, not at once: macOS has no notification for the pasteboard.
 * Genuinely time-based, as before: the scroll glide (60 Hz while gliding), pad momentum (16 ms
