@@ -32,7 +32,9 @@ use spatiand_stream::control::{Clipboard as Wire, CLIPBOARD_EAGER_BYTES};
 
 use crate::state::Spatiand;
 
-/// How long a paste waits for bytes from a host before it is given up on.
+/// How long a paste waits for bytes from a host before it is given up on, and what is read of an
+/// application here for the next of them: what bounds either is that nothing comes, not how long
+/// all of it takes. A host waits as long for what is copied here (`spatiand-host`'s `clipboard`).
 ///
 /// The link can be slow and a host can be asleep. Ending the paste empty is a disappointment;
 /// leaving the application on a pipe that never closes is a window that has hung.
@@ -484,18 +486,18 @@ impl Board {
             }
             return;
         }
-        let fetch = match self.owner.as_ref() {
-            Some(Owner::Here(forms)) => clipboard::resolve(&mime_type, forms)
-                .and_then(|asked| read_from_wayland(seat, &asked)),
-            Some(Owner::HereX11(forms)) => clipboard::resolve(&mime_type, forms)
-                .zip(xwm)
-                .and_then(|(asked, xwm)| read_from_x11(xwm, &asked, loop_handle)),
-            Some(Owner::Kept) => self.held.as_ref().and_then(|held| held.answers(&mime_type)).map(|bytes| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let _ = tx.send(bytes);
-                rx
-            }),
-            _ => None,
+        let (from, kept) = match self.owner.as_ref() {
+            Some(Owner::Here(forms)) => {
+                (clipboard::resolve(&mime_type, forms).and_then(|asked| read_from_wayland(seat, &asked)), None)
+            }
+            Some(Owner::HereX11(forms)) => (
+                clipboard::resolve(&mime_type, forms)
+                    .zip(xwm)
+                    .and_then(|(asked, xwm)| read_from_x11(xwm, &asked, loop_handle)),
+                None,
+            ),
+            Some(Owner::Kept) => (None, self.held.as_ref().and_then(|held| held.answers(&mime_type))),
+            _ => (None, None),
         };
         let Some((told, _)) = &self.notes else { return };
         let told = told.clone();
@@ -505,8 +507,24 @@ impl Board {
             .spawn(move || {
                 // An empty answer rather than none: there is an application on that machine
                 // waiting on a pipe, and it would rather paste nothing than hang.
-                let bytes = fetch.and_then(|rx| rx.recv().ok()).unwrap_or_default();
-                for say in answer(&host, &mime_type, pieces, bytes) {
+                let mut whole = kept.unwrap_or_default();
+                // One that reads pieces has each as it comes, and the end of them below: it gives
+                // a paste up of which it hears nothing ([`PATIENCE`]), and an application may
+                // take longer than that over all of it.
+                let read = from.map(|from| {
+                    as_it_comes(from, |bytes| match pieces {
+                        Some(pieces) => {
+                            let what = Wire::Piece { pieces, bytes, more: true };
+                            let _ = told.send(Note::Answer(Say::Just { host: host.clone(), what }));
+                        }
+                        None => whole.extend(bytes),
+                    })
+                });
+                if let Some(Err(e)) = read {
+                    log::warn!("could not read what was copied here as {mime_type}: {e}");
+                    whole.clear();
+                }
+                for say in answer(&host, &mime_type, pieces, whole) {
                     let _ = told.send(Note::Answer(say));
                 }
             })
@@ -631,7 +649,7 @@ impl Board {
         if let Some(mime_types) = self.pending.take() {
             // A password is not read for its announcement: it goes without its text.
             let text = clipboard::best_text(&mime_types).filter(|_| !clipboard::is_password(&mime_types));
-            let fetch = match (text, self.owner.as_ref()) {
+            let from = match (text, self.owner.as_ref()) {
                 (Some(mime), Some(Owner::HereX11(_))) => {
                     xwm.and_then(|xwm| read_from_x11(xwm, &mime, loop_handle))
                 }
@@ -646,8 +664,8 @@ impl Board {
                 std::thread::Builder::new()
                     .name("clipboard-copy".into())
                     .spawn(move || {
-                        let text = fetch
-                            .and_then(|rx| rx.recv().ok())
+                        let text = from
+                            .and_then(whole)
                             .filter(|bytes| bytes.len() <= CLIPBOARD_EAGER_BYTES as usize)
                             .and_then(|bytes| String::from_utf8(bytes).ok());
                         log::info!(
@@ -809,10 +827,8 @@ fn answer(host: &str, mime_type: &str, pieces: Option<u32>, bytes: Vec<u8>) -> V
     said.into_iter().map(|what| Say::Just { host: host.to_string(), what }).collect()
 }
 
-fn read_from_wayland(
-    seat: &Seat<Spatiand>,
-    mime_type: &str,
-) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
+/// What was copied in a window here in this form, as it is written: for a thread to read.
+fn read_from_wayland(seat: &Seat<Spatiand>, mime_type: &str) -> Option<OwnedFd> {
     let (read, write) = pipe()?;
     if let Err(e) = smithay::wayland::selection::data_device::request_data_device_client_selection(
         seat,
@@ -822,14 +838,14 @@ fn read_from_wayland(
         log::warn!("could not read what was copied here as {mime_type}: {e}");
         return None;
     }
-    Some(drain_on_a_thread(read, mime_type.to_string()))
+    Some(read)
 }
 
 fn read_from_x11(
     xwm: &mut smithay::xwayland::X11Wm,
     mime_type: &str,
     loop_handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Runtime>,
-) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
+) -> Option<OwnedFd> {
     let (read, write) = pipe()?;
     if let Err(e) = xwm.send_selection(
         SelectionTarget::Clipboard,
@@ -840,7 +856,7 @@ fn read_from_x11(
         log::warn!("could not read the X11 selection as {mime_type}: {e}");
         return None;
     }
-    Some(drain_on_a_thread(read, mime_type.to_string()))
+    Some(read)
 }
 
 fn pipe() -> Option<(OwnedFd, OwnedFd)> {
@@ -853,22 +869,50 @@ fn pipe() -> Option<(OwnedFd, OwnedFd)> {
     }
 }
 
-fn drain_on_a_thread(fd: OwnedFd, mime_type: String) -> std::sync::mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("clipboard-read".into())
-        .spawn(move || {
-            let bytes = match clipboard::drain(fd, clipboard::LARGEST) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    log::warn!("could not read the clipboard as {mime_type}: {e}");
-                    Vec::new()
+/// **What an application writes into a pipe, handed on as it comes**, to its end. An error where nothing more comes for
+/// [`PATIENCE`] -- it is stuck, or keeps the pipe and is done -- or it is more than a clipboard may hold: the pipe is closed
+/// then, and the thread that reads it is free. For a thread of its own: this waits.
+fn as_it_comes(from: OwnedFd, mut each: impl FnMut(Vec<u8>)) -> Result<(), String> {
+    use std::io::{ErrorKind, Read};
+    use std::os::fd::AsRawFd;
+    let mut file = std::fs::File::from(from);
+    let (mut chunk, mut had) = (vec![0; 64 << 10], 0);
+    loop {
+        let mut wait = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one descriptor, which is open, and this is where the answer goes.
+        match unsafe { libc::poll(&mut wait, 1, PATIENCE.as_millis() as i32) } {
+            0 => return Err(format!("nothing more came for {} s", PATIENCE.as_secs())),
+            n if n < 0 => match std::io::Error::last_os_error() {
+                e if e.kind() == ErrorKind::Interrupted => continue,
+                e => return Err(e.to_string()),
+            },
+            _ => {}
+        }
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                had += n;
+                if had > clipboard::LARGEST {
+                    return Err(format!("more than {} bytes", clipboard::LARGEST));
                 }
-            };
-            let _ = tx.send(bytes);
-        })
-        .ok();
-    rx
+                each(chunk[..n].to_vec());
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// All of it, or nothing: half of a text is not the text.
+fn whole(from: OwnedFd) -> Option<Vec<u8>> {
+    let mut all = Vec::new();
+    match as_it_comes(from, |bytes| all.extend(bytes)) {
+        Ok(()) => Some(all),
+        Err(e) => {
+            log::warn!("could not read what was copied here: {e}");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

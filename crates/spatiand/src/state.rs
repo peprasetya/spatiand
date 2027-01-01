@@ -3232,6 +3232,8 @@ pub(crate) mod away_tests {
         pub(crate) pasteable: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
         /// The forms its own copy has been asked for in.
         pub(crate) given: Vec<String>,
+        /// One that takes its time over what it has copied: the pipes it was given to write that into, once it is asked.
+        pub(crate) slow: Option<Vec<(String, std::fs::File)>>,
         /// The media keys it was told of: which, and 1 as it went down or 0 as it came up.
         pub(crate) media: Vec<(u32, u32)>,
         /// The serial its keyboard came to its window with, and the token it was given to call a
@@ -4786,6 +4788,9 @@ pub(crate) mod client_tests {
     impl wayland_client::Dispatch<wl_data_source::WlDataSource, ()> for Seen {
         fn event(seen: &mut Self, _: &wl_data_source::WlDataSource, event: wl_data_source::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Self>) {
             if let wl_data_source::Event::Send { fd, mime_type } = event {
+                if let Some(slow) = &mut seen.slow {
+                    return slow.push((mime_type, fd.into()));
+                }
                 let what = if mime_type == PASSWORD_HINT { "secret" } else { COPIED };
                 let _ = std::io::Write::write_all(&mut std::fs::File::from(fd), what.as_bytes());
                 seen.given.push(mime_type);
@@ -4965,6 +4970,56 @@ pub(crate) mod client_tests {
         // Text that nobody marked goes with its announcement, as it did.
         let _copied = copies(&mut room, &mut client, &[TEXT]);
         assert_eq!(HEARD.take(), vec![Wire::Offer { mime_types: vec![TEXT.into()], text: Some(COPIED.into()), bytes: COPIED.len() as u32 }]);
+    }
+
+    /// **What a program is slow to hand over goes on as it comes, and one that hands nothing more over is not waited for**: a
+    /// host gives up a paste of which it hears nothing for five seconds, and heard of it when all of it was there. And a program
+    /// that never closes its pipe had a thread here for good.
+    #[test]
+    fn what_a_slow_program_copied_is_pasted_on_a_host_as_it_comes() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let mut room = room();
+        let (mut client, _window, _held) = typed_into(&mut room);
+        client.seen.slow = Some(Vec::new());
+        let copied = Instant::now();
+        let _copied = copies(&mut room, &mut client, &[TEXT, "image/png"]);
+        TO_SAY.set(vec![Wire::Want { mime_type: "image/png".into(), pieces: Some(7) }]);
+        let mut until = |client: &mut Client, most: Duration, what: &str, is: &dyn Fn(&Seen, &[Wire]) -> bool| {
+            let since = Instant::now();
+            loop {
+                frame(&mut room);
+                turn(&mut room, client);
+                if HEARD.with_borrow(|heard| is(&client.seen, heard)) {
+                    return;
+                }
+                assert!(since.elapsed() < most, "{what}: {:?}", HEARD.take());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let soon = Duration::from_secs(2);
+        until(&mut client, soon, "it is asked for both", &|seen, _| seen.slow.as_ref().unwrap().len() == 2);
+        let mut asked = client.seen.slow.replace(Vec::new()).unwrap();
+        assert_eq!((asked[0].0.as_str(), asked[1].0.as_str()), (TEXT, "image/png"));
+        // The text it never hands over, and the picture a part at a time: for longer than nothing is waited for.
+        for part in [b"\x89PNG", b"more", b"most"] {
+            let wanted = Wire::Piece { pieces: 7, bytes: part.to_vec(), more: true };
+            asked[1].1.write_all(part).expect("it is still read");
+            until(&mut client, soon, "a part goes on at once", &|_, heard| heard.contains(&wanted));
+            let pause = Instant::now();
+            until(&mut client, soon * 2, "a while", &|_, _| pause.elapsed() > Duration::from_millis(2800));
+        }
+        assert!(copied.elapsed() > Duration::from_secs(8));
+        // (The hosts are told of the copy all the same, without the text.)
+        let offer = Wire::Offer { mime_types: vec![TEXT.into(), "image/png".into()], text: None, bytes: 0 };
+        assert!(HEARD.with_borrow(|heard| heard.contains(&offer)), "{:?}", HEARD.take());
+        // And then nothing more comes of it.
+        let end = Wire::Piece { pieces: 7, bytes: Vec::new(), more: false };
+        until(&mut client, Duration::from_secs(6), "it is over", &|_, heard| heard.last() == Some(&end));
+        for (form, pipe) in &mut asked {
+            assert_eq!(pipe.write(b"late").map_err(|e| e.kind()), Err(std::io::ErrorKind::BrokenPipe), "{form} is still waited for");
+        }
     }
 
     /// **A picture copied on a host after one copied here is the one that is pasted here**: both are told of as `image/png`, and the
