@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -424,11 +425,45 @@ fn mouse_report(mode: TermMode, button: u8, pressed: bool, motion: bool, col: u1
     Some(vec![0x1b, b'[', b'M', 32 + code, x, y])
 }
 
-/// A cell of the screen as shown, as a place in the terminal's text, and the side of it.
+/// A pseudo-terminal of this size: its master, and the shell's end. Its driver is told that what
+/// is typed is UTF-8 (`IUTF8`), so that a program that leaves its line to the driver (`cat`, a plain
+/// shell's `read`) has a letter with an accent taken away whole. The emulator's own (`tty::new`)
+/// tells it on Linux and the Mac alone: on Android it was taken away in halves. Told before the
+/// shell is started, which keeps how it found its terminal and puts that back.
+fn terminal(size: WindowSize) -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut window = libc::winsize {
+        ws_row: size.num_lines,
+        ws_col: size.num_cols,
+        ws_xpixel: size.num_cols.saturating_mul(size.cell_width),
+        ws_ypixel: size.num_lines.saturating_mul(size.cell_height),
+    };
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty fills both descriptors, which are then nobody's but ours, or says it did not;
+    // tcgetattr fills the whole of what it is given, or says it did not.
+    unsafe {
+        if libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut window) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ends = (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave));
+        for end in [master, slave] {
+            libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        let mut set: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(master, &mut set) == 0 {
+            set.c_iflag |= libc::IUTF8;
+            libc::tcsetattr(master, libc::TCSANOW, &set);
+        }
+        Ok(ends)
+    }
+}
+
+/// A cell of the screen as shown, as a place in the terminal's text, and the side of it. A cell the
+/// screen does not have (the window's word may be of a screen that has just become smaller) is the
+/// nearest it has: the emulator panics at a place outside its text.
 fn shown_point<T>(term: &Term<T>, col: u16, row: u16, right: bool) -> (Point, Side) {
     let offset = term.grid().display_offset() as i32;
-    let last = term.columns().saturating_sub(1);
-    (Point::new(Line(row as i32 - offset), Column((col as usize).min(last))), if right { Side::Right } else { Side::Left })
+    let (last, lowest) = (term.columns().saturating_sub(1), term.screen_lines().saturating_sub(1));
+    (Point::new(Line((row as usize).min(lowest) as i32 - offset), Column((col as usize).min(last))), if right { Side::Right } else { Side::Left })
 }
 
 /// Begin a selection at a cell of the screen as shown. The terminal holds where it began as a
@@ -445,6 +480,13 @@ fn select_to<T>(term: &mut Term<T>, col: u16, row: u16, right: bool) {
     if let Some(selection) = term.selection.as_mut() {
         selection.update(point, side);
     }
+}
+
+/// Select from one cell of the screen as shown to another, both with it, whichever is first.
+fn select_between<T>(term: &mut Term<T>, one: (u16, u16), other: (u16, u16)) {
+    let (first, last) = if (one.1, one.0) <= (other.1, other.0) { (one, other) } else { (other, one) };
+    select_from(term, first.0, first.1, false);
+    select_to(term, last.0, last.1, true);
 }
 
 /// What is selected, as text; `None` for nothing. The emulator's own (`selection_to_string` of
@@ -567,7 +609,8 @@ pub fn run() -> io::Result<()> {
     env.extend(characters(|name| std::env::var_os(name)));
     let options = tty::Options { shell: shell(), working_directory: home, drain_on_exit: true, env };
     let window_size = WindowSize { num_lines: rows, num_cols: cols, cell_width: cell_w, cell_height: cell_h };
-    let pty = tty::new(&options, window_size, 0)?;
+    let (master, slave) = terminal(window_size)?;
+    let pty = tty::from_fd(&options, 0, master, slave)?;
     let (master, shell_pid) = (std::os::fd::AsRawFd::as_raw_fd(pty.file()), pty.child().id() as i32);
     let event_loop = EventLoop::new(term.clone(), listener, Terminal::new(pty)?, true, false)?;
     let loop_tx = event_loop.channel();
@@ -736,14 +779,10 @@ pub fn run() -> io::Result<()> {
                     ToTab::Select(range) => {
                         let mut term = reading_term.lock();
                         view.settle(&mut term);
-                        let offset = term.grid().display_offset() as i32;
-                        term.selection = range.map(|((c0, r0), (c1, r1))| {
-                            let at = |c: u16, r: u16| Point::new(Line(r as i32 - offset), Column(c as usize));
-                            let (a, b) = if (r0, c0) <= (r1, c1) { (at(c0, r0), at(c1, r1)) } else { (at(c1, r1), at(c0, r0)) };
-                            let mut selection = Selection::new(SelectionType::Simple, a, Side::Left);
-                            selection.update(b, Side::Right);
-                            selection
-                        });
+                        match range {
+                            Some((one, other)) => select_between(&mut term, one, other),
+                            None => term.selection = None,
+                        }
                     }
                     ToTab::SelectFrom { col, row, right } => {
                         let mut term = reading_term.lock();
@@ -1093,6 +1132,41 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_to_a_row_the_screen_does_not_have_ends_at_its_last() {
+        let (events, _heard) = channel();
+        let mut term = Term::new(Config::default(), &Size { cols: 10, rows: 3 }, Listener::new(events));
+        let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, b"zero\r\none\r\ntwo\r\nthree");
+        select_from(&mut term, 0, 1, false);
+        select_to(&mut term, 400, 9, true);
+        assert_eq!(selected(&mut term).as_deref(), Some("two\nthree"));
+        // Looking back at what has gone up, too.
+        term.scroll_display(Scroll::Top);
+        select_from(&mut term, 0, u16::MAX, false);
+        select_to(&mut term, 9, u16::MAX, true);
+        assert_eq!(selected(&mut term).as_deref(), Some("two"));
+        // And from one cell to another, said the wrong way round.
+        select_between(&mut term, (u16::MAX, u16::MAX), (0, 1));
+        assert_eq!(selected(&mut term).as_deref(), Some("one\ntwo"));
+        select_between(&mut term, (2, 0), (1, 0));
+        assert_eq!(selected(&mut term).as_deref(), Some("er"));
+    }
+
+    #[test]
+    fn a_letter_with_an_accent_is_taken_away_whole() {
+        use std::io::{Read, Write};
+        let (master, slave) = terminal(WindowSize { num_lines: 7, num_cols: 30, cell_width: 9, cell_height: 18 }).unwrap();
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&slave), libc::TIOCGWINSZ as _, &mut size) }, 0);
+        assert_eq!((size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel), (7, 30, 270, 126));
+        // A program reading a line the driver keeps, as `cat` does: typed, one Backspace, Return.
+        std::fs::File::from(master.try_clone().unwrap()).write_all("caf\u{e9}\x7fe\n".as_bytes()).unwrap();
+        let mut line = [0u8; 64];
+        let read = std::fs::File::from(slave).read(&mut line).unwrap();
+        assert_eq!(std::str::from_utf8(&line[..read]), Ok("cafe\n"));
+    }
+
+    #[test]
     fn what_a_program_says_over_and_over_waits_once() {
         let (events, heard) = channel();
         let listener = Listener::new(events);
@@ -1117,7 +1191,6 @@ mod tests {
     #[test]
     fn a_program_that_does_not_read_its_answers_is_given_no_more_than_so_many() {
         use std::io::{Read, Write};
-        use std::os::fd::FromRawFd;
         let (mut master, mut slave) = (0, 0);
         assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
         // As a full-screen program sets it: nothing echoed, nothing waited for.
@@ -1284,8 +1357,8 @@ mod tests {
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     parser.advance(&mut term, &bytes);
                     view.settle(&mut term);
-                    // (The window asks for no cell it does not show.)
-                    let row = dice.below(term.screen_lines()) as u16;
+                    // (A row may be one the screen no longer has.)
+                    let row = dice.below(term.screen_lines() + 3) as u16;
                     match dice.below(24) {
                         0 => term.resize(size(&mut dice)),
                         1 => term.scroll_display(Scroll::Delta(dice.below(400) as i32 - 200)),
