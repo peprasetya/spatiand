@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use spatiand_stream::{from_bytes, to_bytes, ConfigSync};
 
 use super::tests::{write_at, Dir};
-use super::world::all_in;
+use super::world::{all_in, takes_for_one};
 use super::{now_ms, release, Sync, PART};
 
 /// The settings' sync of one build or the other.
@@ -189,8 +189,11 @@ fn names_that_the_release_before_has_another_word_for_cost_nothing() {
     for (n, (now_at_room, now_at_host)) in PAIRS.into_iter().enumerate() {
         let (mut room, mut host) = (machine(&format!("names-room-{n}"), now_at_room), machine(&format!("names-host-{n}"), now_at_host));
         let longest = |of: &str| format!("{}.{of}", "n".repeat(254 - of.len()));
+        // (A Mac's disk cannot hold the two at once. What becomes of them there: `world`.)
+        let as_one = takes_for_one(&room.dir, "Mira", "mira");
+        let can_be = |name: &&str| !as_one || *name != "pals/mira/pal.json";
         for (machine, of) in [(&room, "room"), (&host, "host")] {
-            for name in ["pals/Mira/pal.json", "pals/mira/pal.json", "a\\b.json", ".hidden", "half.new", "half.tmp", "half~", "half.sync.part", "dot.", "new\nline", "co:lon", &longest(of)] {
+            for name in ["pals/Mira/pal.json", "pals/mira/pal.json", "a\\b.json", ".hidden", "half.new", "half.tmp", "half~", "half.sync.part", "dot.", "new\nline", "co:lon", &longest(of)].into_iter().filter(can_be) {
                 write_at(&machine.dir, &format!("{of}/{name}"), name, now_ms() - 60_000);
             }
         }
@@ -203,7 +206,7 @@ fn names_that_the_release_before_has_another_word_for_cost_nothing() {
             let has = machine.holds();
             assert!(had.iter().all(|(path, text)| has.get(path) == Some(text)), "{n}: {:?} is gone", had.keys().filter(|path| !has.contains_key(*path)).collect::<Vec<_>>());
             for of in ["room", "host"] {
-                for name in ["pals/Mira/pal.json", "pals/mira/pal.json", "dot.", "new\nline", "co:lon"] {
+                for name in ["pals/Mira/pal.json", "pals/mira/pal.json", "dot.", "new\nline", "co:lon"].into_iter().filter(can_be) {
                     assert_eq!(has.get(&format!("{of}/{name}")).map(String::as_str), Some(name), "{n}");
                 }
             }

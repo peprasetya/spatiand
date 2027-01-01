@@ -646,6 +646,16 @@ fn a_file_with_the_longest_name_comes_and_goes_as_others_do() {
     }
 }
 
+/// Whether the disk that `dir` is on takes these two names for one, as a Mac's does: two such files cannot both be there.
+pub(crate) fn takes_for_one(dir: &Path, one: &str, other: &str) -> bool {
+    let (probe, name) = (dir.join("as-one"), |path: &str| path.replace('/', "-"));
+    std::fs::create_dir_all(&probe).unwrap();
+    std::fs::write(probe.join(name(one)), "").unwrap();
+    let as_one = probe.join(name(other)).exists();
+    std::fs::remove_dir_all(&probe).unwrap();
+    as_one
+}
+
 /// **Whatever a name has in it, it arrives by that name, or it stays where it is**: and nothing else goes for it.
 #[test]
 fn a_name_with_anything_in_it_arrives_or_stays() {
@@ -653,7 +663,10 @@ fn a_name_with_anything_in_it_arrives_or_stays() {
     let (mut a, dir_a) = end("names-a");
     let (mut b, dir_b) = end("names-b");
     let odd = ["a\nb.json", "a:b.json", "a.json.", " a.json ", "\u{202e}a.json", "é.json", "e\u{301}.json", "a%2Fb~c.json", "con", "-rf", "a\"b'c$(d).json", "x/é.", "\u{1f600}"];
-    for path in odd {
+    // (A Mac's disk takes the two ways to write an é for one, and has no name that is not text.)
+    let as_one = takes_for_one(&dir_a, "é", "e\u{301}");
+    let odd: Vec<&str> = odd.into_iter().filter(|path| !as_one || *path != "e\u{301}.json").collect();
+    for path in &odd {
         write_at(&dir_a, path, path, now_ms() - 600_000);
     }
     (0..30).for_each(|n| write_at(&dir_a, &format!("plain/{n}.json"), "{}", now_ms() - 600_000));
@@ -661,21 +674,22 @@ fn a_name_with_anything_in_it_arrives_or_stays() {
     write_at(&dir_a, "one\\two.json", "one of both", now_ms() - 600_000);
     write_at(&dir_a, "one/two.json", "the other", now_ms() - 500_000);
     write_at(&dir_a, "alone\\two.json", "alone", now_ms() - 600_000);
-    std::fs::write(dir_a.join("apps").join(std::ffi::OsStr::from_bytes(b"\xff\xfe.json")), "no text").unwrap();
+    let no_text = std::fs::write(dir_a.join("apps").join(std::ffi::OsStr::from_bytes(b"\xff\xfe.json")), "no text").is_ok();
+    assert!(no_text || cfg!(target_vendor = "apple"));
     let before: Vec<String> = a.manifest().into_iter().map(|f| f.path).collect();
     assert_eq!(a.manifest(), a.manifest());
     assert_eq!(meet(&mut a, &mut b), 0, "and then it is quiet");
-    for path in odd {
-        assert_eq!(text_of(&dir_b, path).as_deref(), Some(path), "{path:?}");
+    for path in &odd {
+        assert_eq!(text_of(&dir_b, path).as_deref(), Some(*path), "{path:?}");
     }
     assert_eq!(text_of(&dir_b, "one/two.json").as_deref(), Some("the other"));
     assert_eq!(b.manifest().iter().map(|f| f.path.clone()).collect::<Vec<_>>(), before);
-    assert!(b.manifest().iter().all(|f| !f.deleted) && all_in(&dir_a.join("apps")).len() == odd.len() + 34);
+    assert!(b.manifest().iter().all(|f| !f.deleted) && all_in(&dir_a.join("apps")).len() == odd.len() + 33 + usize::from(no_text));
     // And deleted at the one, they are at the other, with a copy.
     odd.iter().for_each(|path| std::fs::remove_file(dir_b.join("apps").join(path)).unwrap());
     assert_eq!(meet(&mut a, &mut b), 0);
     let kept: BTreeSet<String> = a.in_bin().into_iter().map(|kept| kept.path).collect();
-    assert_eq!(kept, odd.map(String::from).into());
+    assert_eq!(kept, odd.into_iter().map(String::from).collect());
 }
 
 /// **Two files that a Mac's disk takes for one are two at the others still**: the Mac has the one of them that it took first, and says nothing of the other.
@@ -686,6 +700,10 @@ fn two_files_that_a_disk_takes_for_one_stay_two_elsewhere() {
             let (mut host, dir_host) = end(&format!("as-one-host-{n}-{first}"));
             let (mut mac, dir_mac) = end(&format!("as-one-mac-{n}-{first}"));
             let (mut deck, dir_deck) = end(&format!("as-one-deck-{n}-{first}"));
+            if takes_for_one(&dir_host, one, other) {
+                eprintln!("(this disk cannot be the others': only the Mac's end is tried, in the test after this one)");
+                return;
+            }
             mac.ignores_case = true;
             // One of them there first; or both new to it at once.
             write_at(&dir_host, "ai.json", "{}", now_ms() - 600_000);
@@ -717,6 +735,71 @@ fn two_files_that_a_disk_takes_for_one_stay_two_elsewhere() {
             meet(&mut host, &mut mac);
             assert_eq!(text_of(&dir_host, still.0).as_deref(), Some(still.1), "{one}, {first}");
             assert_eq!(all_in(&dir_mac.join("apps")).get(still.0).map(String::as_str), Some(still.1), "{one}, {first}: {:?}", all_in(&dir_mac.join("apps")));
+        }
+    }
+}
+
+/// **And so it is on a disk that really is such a one**: the Mac's end alone, with what a host says to it, which has the two files. (On a disk that
+/// tells the two apart one that does not is stood for, as above.)
+#[test]
+fn a_disk_that_takes_two_files_for_one_keeps_one_whole_and_says_nothing_of_the_other() {
+    for (n, (one, other)) in [("Spati/pal.json", "spati/pal.json"), ("notes/Ideas.md", "notes/ideas.md"), ("chats/\u{e9}.json", "chats/e\u{301}.json")].into_iter().enumerate() {
+        for first in [0, 1] {
+            let (mut mac, dir) = end(&format!("one-of-two-{n}-{first}"));
+            if !takes_for_one(&dir, one, other) {
+                if !one.is_ascii() {
+                    continue;
+                }
+                mac.ignores_case = true;
+            }
+            let of_host = |path: &str, text: &str, ago: u64, deleted: bool| {
+                let hash = if deleted { 0 } else { hash(text.as_bytes()) };
+                (ConfigFile { path: path.into(), modified_ms: now_ms() - ago, hash, deleted }, text.to_string())
+            };
+            // What a host that has these says, and is asked for. What the Mac says of its own files meanwhile.
+            let says = |mac: &mut Sync, has: &[(ConfigFile, String)]| {
+                let mut said: Vec<ConfigFile> = Vec::new();
+                let mut to_mac = vec![ConfigSync::Manifest { files: has.iter().map(|(file, _)| file.clone()).collect(), reads_changes: true }];
+                while let Some(message) = to_mac.pop() {
+                    for answer in mac.handle_on(1, message) {
+                        match answer {
+                            ConfigSync::Want { paths } => to_mac.extend(paths.into_iter().map(|path| {
+                                let (file, text) = has.iter().find(|(file, _)| file.path == path && !file.deleted).expect("asked for what the host does not have");
+                                ConfigSync::File { path, modified_ms: file.modified_ms, bytes: Some(text.clone().into_bytes()) }
+                            })),
+                            ConfigSync::Manifest { files, .. } | ConfigSync::Changes { files } => said.extend(files),
+                            ConfigSync::File { path, modified_ms, bytes } => {
+                                said.push(ConfigFile { path, modified_ms, hash: bytes.as_deref().map_or(0, hash), deleted: bytes.is_none() });
+                            }
+                            other => panic!("{other:?}"),
+                        }
+                    }
+                }
+                said.extend(mac.manifest());
+                said
+            };
+            let mut has = vec![of_host(one, "one", 600_000, false)];
+            mac.hello_on(1);
+            if first == 1 {
+                says(&mut mac, &has);
+            }
+            has.push(of_host(other, "the other", 300_000, false));
+            for round in 0..3 {
+                let said = says(&mut mac, &has);
+                let there = all_in(&dir.join("apps"));
+                let (its, text) = there.iter().next().expect("it has neither");
+                assert!(there.len() == 1 && has.iter().any(|(file, whole)| file.path == *its && whole == text), "{one}, {first}, {round}: {there:?}");
+                assert!(said.iter().all(|file| file.path == *its && !file.deleted && file.hash == hash(text.as_bytes())), "{one}, {first}, {round}: {said:?}");
+            }
+            // The one that it has is deleted elsewhere: the other has a place now, and that is all that is said to be gone.
+            let its = all_in(&dir.join("apps")).into_keys().next().unwrap();
+            let still = has.iter().find(|(file, _)| file.path != its).unwrap().clone();
+            let gone = of_host(&its, "", 0, true);
+            has = vec![gone, still.clone()];
+            let mut said = says(&mut mac, &has);
+            said.extend(says(&mut mac, &has));
+            assert_eq!(all_in(&dir.join("apps")), BTreeMap::from([(still.0.path.clone(), still.1)]), "{one}, {first}");
+            assert!(said.iter().all(|file| file.deleted == (file.path == its)), "{one}, {first}: {said:?}");
         }
     }
 }

@@ -687,9 +687,21 @@ mod tests {
         });
         let first = lists.recv_timeout(Duration::from_secs(5)).expect("the list at the start");
         assert_eq!(first.iter().map(|e| e.fp.as_str()).collect::<Vec<_>>(), [A]);
+        // (A Mac tells for a while of what was done to the folder just before it was watched: that is over once three seconds
+        // bring nothing, which one that looks every two seconds never has.)
+        let mut read = asked.load(Ordering::SeqCst);
+        if cfg!(target_vendor = "apple") {
+            let quiet = (0..10).any(|_| {
+                std::thread::sleep(Duration::from_secs(3));
+                std::mem::replace(&mut read, asked.load(Ordering::SeqCst)) == read
+            });
+            assert!(quiet, "read on and on with nothing changed: {read} times");
+        } else {
+            assert_eq!(read, 1);
+        }
         // Nothing changes: nothing is read again (it was, every two seconds).
         std::thread::sleep(Duration::from_millis(4500));
-        assert_eq!(asked.load(Ordering::SeqCst), 1, "read again with nothing changed");
+        assert_eq!(asked.load(Ordering::SeqCst), read, "read again with nothing changed");
         assert!(lists.try_recv().is_err());
         // Another machine pairs a device, and its sync brings the entry here. (How soon it is said is the disk's and this
         // computer's too; that nothing but the change has it read is what was seen above.)

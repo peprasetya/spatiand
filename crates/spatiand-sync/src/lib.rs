@@ -503,13 +503,19 @@ const LONG_AGO: u64 = 60_000;
 /// yields to any other (SpatiMesh's, of 1970). It goes by the time given. A copy put back, from a backup or from what it was
 /// installed from, has the time of what it is a copy of, and is no such one. (Where the disk does not say when a file was
 /// made, it is not known to be one.)
+///
+/// **A Mac's disk says of a file that is given a time before it was made that it was made at that time.** So there the one
+/// sealed again is known by that: made, as it says, in the very millisecond that it was given. Without it every password
+/// sealed again at a Mac while its deletion was on the way came back everywhere. (A first record of 1970 is not known from
+/// one renamed back there, and is dated after the deletion: nothing is lost by it.)
 fn made_since_with_an_older_time(file: &Path, at: u64, was: Option<u64>) -> bool {
     let Ok(meta) = std::fs::metadata(file) else { return false };
     let given = changed_ms(&meta);
     if given > LONG_AGO && was.is_none_or(|was| given != was + 1) {
         return false;
     }
-    made_ms(&meta).is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
+    let set_back = |made: u64| cfg!(target_vendor = "apple") && given > LONG_AGO && made == given;
+    made_ms(&meta).is_some_and(|made| made > at || set_back(made)) && !dated_by_the_clock(&meta)
 }
 
 /// **This file is dated just after `at`**, the time of the version that it is newer than. Its time then; `None` where it
