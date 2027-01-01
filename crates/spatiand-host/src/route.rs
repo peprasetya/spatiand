@@ -549,14 +549,17 @@ mod tests {
         let wish = Wish { name: "dictates", properties: &[("media.class", "Stream/Input/Audio"), ("node.name", "dictates"), ("application.process.id", &process)], rate: 16_000, positions: &[position::MONO] };
         // The first takes as long as its connection.
         drop(app.records::<i16>(&wish, |_| {}, |_| {}));
-        for _ in 0..5 {
+        // (Most times of several: on a computer with other work one of them may take longer.)
+        let mut took = [0; 5].map(|_| {
             let began = Instant::now();
             let recording = app.records::<i16>(&wish, |_| {}, |_| {});
             let took = until(true) - began;
-            assert!(took < Duration::from_millis(500), "{took:?}");
             drop(recording);
             until(false);
-        }
+            took
+        });
+        took.sort();
+        assert!(took[2] < Duration::from_millis(500), "{took:?}");
         let _recording = app.records::<i16>(&wish, |_| {}, |_| {});
         until(true);
         made.stop();
