@@ -221,7 +221,9 @@ fn at_that_disk() {
     unsafe { std::env::set_var("A_DISK_ON", "1") };
     let mut two = Two::open(dir);
     (case.act)(&mut two);
-    unsafe { std::env::remove_var("A_DISK_ON") };
+    if std::env::var_os("A_DISK_STAYS").is_none() {
+        unsafe { std::env::remove_var("A_DISK_ON") };
+    }
     // The disk is as ever again. What did not arrive does with the next change, at either end.
     (case.again)(&mut two);
     for end in ["a", "b"] {
@@ -323,6 +325,20 @@ fn what_a_disk_did_not_do_is_done_with_the_next_change() {
             }
             step += 1;
         }
+    });
+}
+
+/// **A disk that has no way to say that something is on it has it all the same**: some of a network's and of FUSE's, and a Mac's on another computer, call it
+/// an error to be asked. Nothing ever arrived there, and nothing that went was noted.
+#[test]
+fn a_disk_that_cannot_say_that_it_is_written_is_written() {
+    let asked: [&[(&str, &str)]; 3] = ["22", "38", "95"].map(|error| -> &[(&str, &str)] { Box::leak(Box::new([("A_DISK_ERROR", error), ("A_DISK_KINDS", "s"), ("A_DISK_STEPS", "9999"), ("A_DISK_STAYS", "1")])) });
+    with_such_disks("unsaid", &asked, |case, disk, run| {
+        let (dir, ran) = run(1);
+        assert!(ran.status.success(), "{} ({disk:?}): {}", case.name, String::from_utf8_lossy(&ran.stderr));
+        let mut two = Two::open(&dir);
+        converse(&mut two.a, &mut two.b);
+        two.is(case, &format!("({disk:?}), started again"));
     });
 }
 

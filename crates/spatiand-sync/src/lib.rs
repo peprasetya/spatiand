@@ -353,7 +353,7 @@ impl Beside {
         if let Some(ms) = dated {
             self.file.set_modified(UNIX_EPOCH + Duration::from_millis(ms))?;
         }
-        self.file.sync_all()?;
+        is_kept(&self.file)?;
         std::fs::rename(&self.at, full)?;
         Beside::free(&std::mem::take(&mut self.at));
         Ok(())
@@ -402,6 +402,13 @@ fn is_same(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
     false
+}
+
+/// What is in this file is on the disk, where the disk can say so: one of a network's, or of FUSE's, may call it an error to be asked, and a Mac's does on
+/// another computer (45, which has no kind of its own). It is written there all the same. That it is full, or fails, is an error as ever.
+fn is_kept(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    file.sync_all().or_else(|e| if matches!(e.kind(), InvalidInput | Unsupported) || cfg!(target_vendor = "apple") && e.raw_os_error() == Some(45) { Ok(()) } else { Err(e) })
 }
 
 /// The names that came and went in this folder are on the disk, as what is in the files is: where it can say so.
