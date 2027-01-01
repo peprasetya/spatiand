@@ -119,7 +119,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `--check` answers a person at a terminal: only what went wrong, not the renderer's account
     // of itself.
-    let said = if args.iter().any(|a| a == "--check") { "error" } else { "info" };
+    // Otherwise as the room does (`LOG` in its main.rs): smithay tells who has the keyboard at each key, and of an X11 window
+    // that is four kilobytes with its title in them, which may be a letter's or a page's.
+    let said = if args.iter().any(|a| a == "--check") { "error" } else { "info,smithay::input::keyboard=warn" };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(said)).init();
     let value = |name: &str| {
         args.iter()

@@ -72,7 +72,8 @@ impl XWaylandShellHandler for Host {
         _wl_surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
         surface: X11Surface,
     ) {
-        log::info!("X11 window {:?} has a surface to draw into", surface.title());
+        // (Which program's, and not what the window is called: that may be a letter's subject.)
+        log::info!("X11 window of {:?} has a surface to draw into", surface.class());
         self.x11_has_a_surface(&surface);
     }
 }
