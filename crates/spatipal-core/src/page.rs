@@ -140,16 +140,21 @@ pub fn reads(name: &str) -> bool {
     matches!(name, "read_page" | "find_elements" | "page_html" | "page_console" | "browser_tabs" | "page_data" | "page_script" | "page_command")
 }
 
-/// One question to a window's page: its result, or why not, in words.
-fn ask(room: &Room, window: Option<u64>, method: &str, params: Value) -> Result<Value, String> {
+/// The question to a window's page as the room is asked it, or that it is too long for one message.
+fn asking(window: Option<u64>, method: &str, params: Value) -> Result<Value, String> {
     let mut what = json!({"do": "page", "method": method, "params": params});
     if let Some(w) = window {
         what["window"] = json!(w);
     }
-    if what.to_string().len() > LONGEST_ASK {
-        return Err("that is too long to ask a page in one message".into());
+    match what.to_string().len() > LONGEST_ASK {
+        true => Err("that is too long to ask a page in one message".into()),
+        false => Ok(what),
     }
-    let mut answer = room.ask(what);
+}
+
+/// One question to a window's page: its result, or why not, in words.
+fn ask(room: &Room, window: Option<u64>, method: &str, params: Value) -> Result<Value, String> {
+    let mut answer = room.ask(asking(window, method, params)?);
     match answer.get("error").and_then(Value::as_str) {
         Some(e) => Err(e.to_string()),
         None => Ok(answer.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
@@ -1024,11 +1029,16 @@ fn page_data(room: &Room, window: Option<u64>, args: &Value) -> Done {
 
 fn page_script(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, agreed: bool) -> Done {
     let Some(script) = args.get("script").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else { return unreadable("page_script needs script") };
-    // Always the buddy's to say: whether a script only reads cannot be told by reading it.
+    let params = json!({"expression": script, "returnByValue": true, "awaitPromise": true, "timeout": 5000});
+    // Always the buddy's to say: whether a script only reads cannot be told by reading it. (Not one
+    // that could not be asked after their yes: refused at once, 2027-01-01.)
     if !agreed {
+        if let Err(why) = asking(window, "Runtime.evaluate", params) {
+            return failed(&why);
+        }
         return held(call, format!("running a script in {}: {}", window_name(room, window), shown_typed(script)), window, HeldKind::Page);
     }
-    match ask(room, window, "Runtime.evaluate", json!({"expression": script, "returnByValue": true, "awaitPromise": true, "timeout": 5000})) {
+    match ask(room, window, "Runtime.evaluate", params) {
         Ok(answer) => {
             if let Some(thrown) = answer.get("exceptionDetails") {
                 let what = thrown.pointer("/exception/description").and_then(Value::as_str).or_else(|| thrown.get("text").and_then(Value::as_str)).unwrap_or("an error");
@@ -1079,6 +1089,9 @@ fn page_command(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value,
         Some(_) => return unreadable("params is an object"),
     };
     if !agreed && !only_asks(method) {
+        if let Err(why) = asking(window, method, params.clone()) {
+            return failed(&why);
+        }
         return held(call, format!("sending {} to the browser for {}: {}", line(method, 60), window_name(room, window), shown_typed(&params.to_string())), window, HeldKind::Page);
     }
     match ask(room, window, method, params) {
@@ -1455,6 +1468,12 @@ mod tests {
         let h = Held { call: call("page_script", json!({"script": "x".repeat(5000), "window": 3})), what: String::new(), kind: HeldKind::Page, page: None, service: false };
         assert!(crate::tools::run_held(&h, &page).content.contains("too long"));
         assert!(asked.lock().unwrap().is_empty());
+        // Nor is the buddy asked for a yes to it: it is refused before (2027-01-01).
+        let long = "x".repeat(5000);
+        for (name, args) in [("page_script", json!({"script": long, "window": 3})), ("page_command", json!({"method": "Page.navigate", "params": {"url": long}, "window": 3}))] {
+            let refused = run(&call(name, args.clone()), &page, Some(3), &args, false, Guard::default());
+            assert!(refused.held.is_none() && refused.content.contains("too long"), "{name}: {}", refused.content);
+        }
     }
 
     use crate::tools::Held;

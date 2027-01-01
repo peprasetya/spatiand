@@ -643,6 +643,16 @@ pub fn post_to(url: &str, headers: &[(String, String)], body: &[u8], timeout: Du
     Ok((status, headers, Box::new(reply.into_body().into_reader())))
 }
 
+/// **A DELETE of an address that is not hemera's**, as [`post_to`]: its status. (What ends the
+/// session of a service spoken to over HTTP.)
+pub fn delete_at(url: &str, headers: &[(String, String)], timeout: Duration) -> Result<u16, String> {
+    let mut asked = agent(0).delete(url).config().max_redirects(0).build();
+    for (name, value) in headers {
+        asked = asked.header(name.as_str(), value.as_str());
+    }
+    within(asked, timeout).call().map(|reply| reply.status().as_u16()).map_err(|e| format!("it could not be reached ({e})"))
+}
+
 /// **A GET of an address that is not hemera's**, as [`post_to`]: its status and its body as
 /// text (up to 1 MiB). For what a service says of how it is signed in to.
 pub fn get_from(url: &str, headers: &[(String, String)], timeout: Duration) -> Result<(u16, String), String> {

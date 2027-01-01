@@ -394,6 +394,15 @@ fn named(name: &str) -> String {
     name.trim_matches('-').chars().take(24).collect()
 }
 
+/// What was typed as an address, its `http://` or `https://` in small letters however it was typed
+/// (2027-01-01: `Https://`, as a phone's keyboard begins a line, was taken for a command); none for
+/// what is no address.
+fn address_of(typed: &str) -> Option<String> {
+    let (scheme, rest) = typed.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https").then(|| format!("{scheme}://{rest}"))
+}
+
 /// Make a change to the setup or to this host's sign-ins. The line to tell the buddy, either way.
 pub fn change(change: &Change) -> Result<String, String> {
     let mut all = services();
@@ -409,6 +418,7 @@ pub fn change(change: &Change) -> Result<String, String> {
             if all.iter().any(|s| s.name == name) {
                 return Err(format!("There is a service called {name} already."));
             }
+            let rest = address_of(rest).unwrap_or_else(|| rest.to_string());
             let address = rest.starts_with("http://") || rest.starts_with("https://");
             if address && rest.contains(char::is_whitespace) {
                 return Err("An address has no spaces in it.".into());
@@ -591,11 +601,34 @@ impl From<&str> for Failed {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        if let Way::Command { child, .. } = &mut self.way {
-            let _ = child.kill();
-            let _ = child.wait();
+        match &mut self.way {
+            Way::Command { child, .. } => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            // **Its session is ended** (2027-01-01), as the protocol asks of who needs it no more: each
+            // one left was the service's to keep until it took it for lost. On a thread of its own, once:
+            // a service may not answer, or not take it (405), and nothing waits for that.
+            Way::Address { url, headers, session, version } => {
+                let Some(session) = session.take() else { return };
+                let (url, sent) = (std::mem::take(url), in_session(Vec::new(), headers, &Some(session), version));
+                let _ = std::thread::Builder::new().name("spatipal-service-end".into()).spawn(move || {
+                    if let Err(why) = spatiand_voice::hemera::delete_at(&url, &sent, START) {
+                        log::info!("services: a session that is over was not ended at its service: {why}");
+                    }
+                });
+            }
         }
     }
+}
+
+/// What a request to an address is sent with, `sent` first: its sign-in, its session and the
+/// protocol's version.
+fn in_session(mut sent: Vec<(String, String)>, headers: &[(String, String)], session: &Option<String>, version: &Option<String>) -> Vec<(String, String)> {
+    sent.extend(headers.iter().cloned());
+    sent.extend(session.iter().map(|session| ("Mcp-Session-Id".to_string(), session.clone())));
+    sent.extend(version.iter().map(|version| ("MCP-Protocol-Version".to_string(), version.clone())));
+    sent
 }
 
 fn result_of(mut message: Value) -> Result<Value, Failed> {
@@ -687,14 +720,7 @@ impl Open {
     /// Over HTTP: one POST, answered as JSON or as a stream of events of which one is the answer.
     fn post(&mut self, message: &Value, id: Option<u64>, wait: Duration) -> Result<Value, Failed> {
         let Way::Address { url, headers, session, version } = &mut self.way else { return Err("not an address".into()) };
-        let mut sent: Vec<(String, String)> = vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json, text/event-stream".into())];
-        sent.extend(headers.iter().cloned());
-        if let Some(session) = session {
-            sent.push(("Mcp-Session-Id".into(), session.clone()));
-        }
-        if let Some(version) = version {
-            sent.push(("MCP-Protocol-Version".into(), version.clone()));
-        }
+        let sent = in_session(vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json, text/event-stream".into())], headers, session, version);
         let (status, answered, mut body) = spatiand_voice::hemera::post_to(url, &sent, message.to_string().as_bytes(), wait)?;
         let header = |name: &str| answered.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
         if let Some(given) = header("mcp-session-id") {
@@ -2792,6 +2818,69 @@ for line in sys.stdin:
             assert!(!stale());
             change(&Change::Remove { name: "notes".into() }).unwrap();
             refresh();
+        }
+    }
+
+    /// **An address is one however its `https` is typed** (2027-01-01), and what is not stays a command.
+    #[test]
+    fn an_address_typed_with_capitals_is_an_address() {
+        assert_eq!(address_of("Https://Mail.example/MCP").as_deref(), Some("https://Mail.example/MCP"));
+        assert_eq!(address_of("HTTP://127.0.0.1:1/x").as_deref(), Some("http://127.0.0.1:1/x"));
+        assert_eq!((address_of("npx a-server"), address_of("serve --at=https://x.example")), (None, None));
+        let _one = files();
+        change(&Change::Add { line: "typed Https://mail.example/mcp".into() }).unwrap();
+        let added = services().into_iter().find(|s| s.name == "typed").unwrap();
+        change(&Change::Remove { name: "typed".into() }).unwrap();
+        assert_eq!((added.address.as_str(), added.command.as_str()), ("https://mail.example/mcp", ""));
+    }
+
+    /// **The session of a service closed is ended there** (2027-01-01): a DELETE with the session and the
+    /// sign-in, once; none to a service that gave no session.
+    #[test]
+    fn the_session_of_a_service_that_is_closed_is_ended() {
+        for gives in [true, false] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let (ended, endings) = channel();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut head, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(said) = lower.strip_prefix("content-length:") {
+                            length = said.trim().parse().unwrap_or(0);
+                        }
+                        head.push_str(&lower);
+                    }
+                    if head.starts_with("delete ") {
+                        let _ = stream.write_all(http("405 Method Not Allowed", "{}").as_bytes());
+                        let _ = ended.send(head);
+                        continue;
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let m: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let mut answer = http("200 OK", &usual(&m, json!([a_tool("add", false)])).1.to_string());
+                    if gives && m["method"] == "initialize" {
+                        answer = answer.replacen("\r\n", "\r\nMcp-Session-Id: s1\r\n", 1);
+                    }
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            });
+            let service = Service { name: "notes".into(), command: String::new(), address: at, on: true, asks: true };
+            let sign_in = sign_in_of("a-token", false);
+            drop(open(&service, &sign_in).unwrap());
+            if gives {
+                let head = endings.recv_timeout(Duration::from_secs(10)).expect("the session was not ended");
+                assert!(head.contains("mcp-session-id: s1\r\n") && head.contains("authorization: bearer a-token\r\n") && head.contains("mcp-protocol-version: "), "{head}");
+            }
+            assert!(endings.recv_timeout(Duration::from_millis(500)).is_err(), "ended once, and only where there was a session");
         }
     }
 
