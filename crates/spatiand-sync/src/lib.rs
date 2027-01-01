@@ -1815,7 +1815,7 @@ pub(crate) mod tests {
         }
         assert_eq!(pieces, 4);
         assert_eq!(std::fs::read(dir_b.join("apps/big.bin")).unwrap(), big);
-        let left: Vec<String> = std::fs::read_dir(dir_b.join("apps")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let left = names_in(&dir_b.join("apps"));
         assert_eq!(left, vec!["big.bin".to_string()], "nothing left beside it");
         assert_eq!(b.manifest().iter().find(|f| f.path == "big.bin").map(|f| f.hash), Some(hash(&big)));
     }
@@ -1847,8 +1847,7 @@ pub(crate) mod tests {
         }
         let took = std::fs::read(dir_b.join("apps/assistant/pals/her/figure.glb")).ok();
         assert!(took.as_ref() == Some(&big), "took {:?} bytes of {}", took.map(|t| t.len()), big.len());
-        let left: Vec<String> = std::fs::read_dir(dir_b.join("apps/assistant/pals/her")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(left, vec!["figure.glb".to_string()], "nothing left beside it");
+        assert_eq!(names_in(&dir_b.join("apps/assistant/pals/her")), ["figure.glb"], "nothing left beside it");
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
     }
@@ -1863,10 +1862,16 @@ pub(crate) mod tests {
         big
     }
 
-    fn beside(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir.join("apps")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    /// What is in this folder, but for a share's own, where these tests are on one: of a file that went while it was open, and gone a moment later.
+    pub(crate) fn names_in(folder: &Path) -> Vec<String> {
+        let names = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+        let mut names: Vec<String> = names.filter(|name| !name.starts_with(".nfs")).collect();
         names.sort();
         names
+    }
+
+    fn beside(dir: &Path) -> Vec<String> {
+        names_in(&dir.join("apps"))
     }
 
     fn asked_for() -> ConfigSync {

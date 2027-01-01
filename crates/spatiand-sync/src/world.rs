@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use super::tests::{converse, end, open, text_of, tick, write_at, At, Dir};
+use super::tests::{converse, end, names_in, open, text_of, tick, write_at, At, Dir};
 use super::*;
 use roster::{Entry, Roster};
 
@@ -67,12 +67,12 @@ impl Two {
             let mut beside = Vec::new();
             let mut folders = vec![dir.join("apps")];
             while let Some(folder) = folders.pop() {
-                for entry in std::fs::read_dir(folder).unwrap().flatten() {
-                    if entry.path().is_dir() {
-                        folders.push(entry.path());
-                    } else if ignored(&entry.file_name().to_string_lossy()) && !entry.file_name().to_string_lossy().starts_with(".nfs") {
-                        // (Those are a share's own, where these tests are on one: of a file that went while it was open, and gone a moment later.)
-                        beside.push(entry.path());
+                for name in names_in(&folder) {
+                    let at = folder.join(&name);
+                    if at.is_dir() {
+                        folders.push(at);
+                    } else if ignored(&name) {
+                        beside.push(at);
                     }
                 }
             }
@@ -143,7 +143,9 @@ const CASES: [Case; 4] = [
             two.b.restore(0, "");
             two.link();
         },
-        again: |two| drop(two.b.restore(0, "")),
+        again: |two| {
+            two.b.restore(0, "");
+        },
         after: &[("ai.json", Some("first")), ("chats/one.json", Some("first")), ("chats/two.json", Some("first")), ("figure.glb", Some(LARGE))],
         also: |_| (),
     },
@@ -848,7 +850,9 @@ fn a_machine_that_comes_back_after_a_year_takes_and_brings_what_is_newer() {
     // There: two hundred are deleted, the first one a year ago; fifty are changed, and a hundred are new.
     (0..200).for_each(|n| std::fs::remove_file(dir.join(format!("apps/chats/{n}.json"))).unwrap());
     host.manifest();
-    (0..200).for_each(|n| drop(host.state.deleted.insert(format!("chats/{n}.json"), ago(365 - n))));
+    for n in 0..200 {
+        host.state.deleted.insert(format!("chats/{n}.json"), ago(365 - n));
+    }
     (200..250).for_each(|n| write_at(&dir, &format!("chats/{n}.json"), "later", ago(100)));
     (300..400).for_each(|n| write_at(&dir, &format!("chats/{n}.json"), "new", ago(50)));
     // Here, with no program: one that is deleted there since, one that is changed there since, one that nobody else changed, one that was deleted there before, and a new one.
