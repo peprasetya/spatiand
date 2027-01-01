@@ -193,8 +193,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { MacScreens.letGoForLock(); MacScreens.yieldToGlasses() }
         }
         chooseWorld()
-        // As Spatiand starts, and only then: after the glasses it is by hand (`chooseWorld`).
-        if !Room.shared.inGlasses, let first = Hosts.all.first { Model.shared.connect(first) }
+        // No computer is connected to as Spatiand starts, nor after the glasses (`chooseWorld`): by hand, from the
+        // menu's Computers. The owner, 2027-01-01: a window with something secret in it must not open on the
+        // desktop unasked.
         // The host and the room are up, if they are to be: the link this was started for, and those since.
         MacLinks.shared.begin()
     }

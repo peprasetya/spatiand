@@ -284,7 +284,7 @@ on without them, as the Deck's does (`Room.leaveGlasses`): the Mac has its point
 and windows back, the room lets go of its hosts, and the session's windows wait,
 put aside. **No host is connected to by itself then**: one of its windows may have something secret in it, which
 is not to open on the desktop because the glasses came off (the owner, 2027-01-01). It is connected to again by
-hand, from the menu's Computers. (As Spatiand starts, the first computer of the list is.) The menu lists them ("Waiting for the glasses"), the one in use first; one chosen
+hand, from the menu's Computers. (Nor is one connected to as Spatiand starts: by hand then too, since 2027-01-01.) The menu lists them ("Waiting for the glasses"), the one in use first; one chosen
 there is brought to the Mac as in 2D mode. An application opened from the menu meanwhile is the
 Mac's at once. Plugged in again, every one of them is in the room.
 
