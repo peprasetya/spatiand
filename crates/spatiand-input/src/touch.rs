@@ -242,21 +242,37 @@ impl Multitouch {
             EV_SYN if code == SYN_REPORT => self.commit(),
             EV_SYN if code == SYN_DROPPED => {
                 // The kernel's buffer overflowed and events were thrown away, so our idea of
-                // where the fingers are is now fiction. The correct recovery is to re-read the
-                // whole slot table; the honest cheap one is to lift everything, because a
-                // drag that ends early is recoverable and a finger stuck down forever is not.
+                // where the fingers are is now fiction. Everything is lifted, because a drag that
+                // ends early is recoverable and a finger stuck down forever is not.
+                //
+                // **But not where each slot was last.** The driver sends only what changed, so a
+                // finger that lands in the column one was in before is told of with no X at all:
+                // forgotten here, that was 0, and the press went to the panel's edge, or for both
+                // to its corner. What changed among the lost events, [`Touchscreen::poll`] asks.
                 let mut events = Vec::new();
                 for slot in 0..MAX_SLOTS {
                     if self.live[slot].id.is_some() {
                         events.push(TouchEvent::Up { slot });
                     }
-                    self.live[slot] = SlotState::default();
-                    self.pending[slot] = SlotState::default();
+                    self.live[slot].id = None;
+                    self.pending[slot].id = None;
                 }
                 log::debug!("touch: SYN_DROPPED, released {} contact(s)", events.len());
                 events
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// What the device itself says, after events of it were lost: the slot it is on, and how far
+    /// over and down each was last. What it would not say is left as it was.
+    fn places(&mut self, slot: Option<i32>, x: Option<[i32; MAX_SLOTS]>, y: Option<[i32; MAX_SLOTS]>) {
+        if let Some(slot) = slot {
+            self.slot = (slot.max(0) as usize).min(MAX_SLOTS - 1);
+        }
+        for i in 0..MAX_SLOTS {
+            self.pending[i].x = x.map_or(self.pending[i].x, |x| x[i]);
+            self.pending[i].y = y.map_or(self.pending[i].y, |y| y[i]);
         }
     }
 
@@ -384,6 +400,11 @@ impl Touchscreen {
                 // this read is aligned and in range.
                 let event: InputEvent = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast()) };
                 events.extend(self.decoder.feed(event.kind, event.code, event.value));
+                if (event.kind, event.code) == (EV_SYN, SYN_DROPPED) {
+                    let raw = self.fd.as_raw_fd();
+                    let (x, y) = (slots_now(raw, ABS_MT_POSITION_X), slots_now(raw, ABS_MT_POSITION_Y));
+                    self.decoder.places(axis_info(raw, ABS_MT_SLOT).ok().map(|info| info[0]), x, y);
+                }
             }
             if n < self.buf.len() {
                 break;
@@ -397,8 +418,26 @@ impl Touchscreen {
     }
 }
 
-/// `EVIOCGABS(axis)` — `_IOR('E', 0x40 + axis, struct input_absinfo)`.
+/// `EVIOCGMTSLOTS`: what every slot last read on one axis. `None` where it will not say.
+fn slots_now(fd: std::os::fd::RawFd, axis: u16) -> Option<[i32; MAX_SLOTS]> {
+    // The axis asked for, then a value for each slot; the kernel leaves those past its own alone.
+    let mut asked = [0i32; MAX_SLOTS + 1];
+    asked[0] = axis as i32;
+    let request = (2u32 << 30) | ((std::mem::size_of_val(&asked) as u32) << 16) | ((b'E' as u32) << 8) | 0x0a;
+    let rc = unsafe { libc::ioctl(fd, request as _, asked.as_mut_ptr()) };
+    (rc >= 0).then(|| std::array::from_fn(|slot| asked[slot + 1]))
+}
+
 fn axis_range(fd: std::os::fd::RawFd, axis: u16) -> std::io::Result<Range> {
+    let info = axis_info(fd, axis)?;
+    Ok(Range {
+        min: info[1],
+        max: info[2],
+    })
+}
+
+/// `EVIOCGABS(axis)` — `_IOR('E', 0x40 + axis, struct input_absinfo)`.
+fn axis_info(fd: std::os::fd::RawFd, axis: u16) -> std::io::Result<[i32; 6]> {
     // `struct input_absinfo` is six `__s32`: value, minimum, maximum, fuzz, flat, resolution.
     let mut info = [0i32; 6];
     const READ: u32 = 2;
@@ -410,10 +449,7 @@ fn axis_range(fd: std::os::fd::RawFd, axis: u16) -> std::io::Result<Range> {
     if rc < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(Range {
-        min: info[1],
-        max: info[2],
-    })
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -663,6 +699,41 @@ B: MSC=10
         assert_eq!(dropped.len(), 2, "both contacts should be released");
         assert!(dropped.iter().all(|e| matches!(e, TouchEvent::Up { .. })));
         assert_eq!(mt.contacts().count(), 0);
+    }
+
+    /// A finger put down where the last one was is told of by its number alone: the kernel sends
+    /// no X and no Y that have not changed.
+    #[test]
+    fn a_finger_put_down_after_lost_events_is_where_it_was_put() {
+        // A pipe in the panel's place, which can be asked nothing.
+        let mut ends = [0; 2];
+        assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) }, 0);
+        use std::os::fd::FromRawFd;
+        let (fd, mut events) = unsafe { (OwnedFd::from_raw_fd(ends[0]), std::fs::File::from_raw_fd(ends[1])) };
+        let mut panel = Touchscreen { fd, decoder: decoder(), buf: [0; std::mem::size_of::<InputEvent>() * 64] };
+        let mut look = |said: &[(u16, u16, i32)]| {
+            use std::io::Write;
+            for &(kind, code, value) in said {
+                let event = InputEvent { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, kind, code, value };
+                let bytes = unsafe { std::slice::from_raw_parts((&event as *const InputEvent).cast::<u8>(), std::mem::size_of::<InputEvent>()) };
+                events.write_all(bytes).unwrap();
+            }
+            panel.poll()
+        };
+        let sync = (EV_SYN, SYN_REPORT, 0);
+        look(&[(EV_ABS, ABS_MT_TRACKING_ID, 1), (EV_ABS, ABS_MT_POSITION_X, 400), (EV_ABS, ABS_MT_POSITION_Y, 640), sync]);
+        assert_eq!(look(&[(EV_SYN, SYN_DROPPED, 0), sync]), vec![TouchEvent::Up { slot: 0 }]);
+        let down = look(&[(EV_ABS, ABS_MT_TRACKING_ID, 2), (EV_ABS, ABS_MT_POSITION_Y, 320), sync]);
+        assert_eq!(down, vec![TouchEvent::Down(Contact { slot: 0, id: 2, x: 0.5, y: 0.25 })]);
+
+        // And one that does say where the slots are is believed, the slot it is on as well.
+        let mut mt = decoder();
+        mt.feed(EV_SYN, SYN_DROPPED, 0);
+        let (mut x, mut y) = ([0; MAX_SLOTS], [0; MAX_SLOTS]);
+        (x[1], y[1]) = (200, 1280);
+        mt.places(Some(1), Some(x), Some(y));
+        let down = packet(&mut mt, &[(EV_ABS, ABS_MT_TRACKING_ID, 3)]);
+        assert_eq!(down, vec![TouchEvent::Down(Contact { slot: 1, id: 3, x: 0.25, y: 1.0 })]);
     }
 
     #[test]

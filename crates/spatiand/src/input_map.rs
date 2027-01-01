@@ -142,6 +142,10 @@ pub fn turn_menu(
 
 /// How far a wheel turns for one row of an open menu: a notch and a half.
 pub const WHEEL_PER_ROW: f32 = 1.5;
+/// The most rows that one turn of it moves. What is told of a wheel is another program's or a
+/// driver's word, and a huge one went on for as long as its number did: for one past what a row
+/// can be taken from, for good.
+const WHEEL_ROWS_AT_ONCE: f32 = 100.0;
 
 /// **A wheel, or two fingers on a trackpad, moves through an open menu** a row at a time, as it
 /// scrolls a page anywhere else: the pointer alone reaches only the rows in view. `up` is how far
@@ -157,7 +161,8 @@ pub fn wheel_in_menu(shell: &mut Shell, owed: &mut f32, up: f32, events: &mut Ve
         *owed = 0.0;
         return 0;
     }
-    *owed += up;
+    let most = WHEEL_PER_ROW * WHEEL_ROWS_AT_ONCE;
+    *owed = if up.is_nan() { 0.0 } else { (*owed + up).clamp(-most, most) };
     let mut rows = 0;
     while owed.abs() >= WHEEL_PER_ROW {
         let up = *owed > 0.0;
@@ -198,6 +203,24 @@ mod tests {
         // Past the top nothing moves.
         assert_eq!(wheel_in_menu(&mut shell, &mut owed, 3.0, &mut events), 0);
         assert!(events.is_empty(), "moving chooses nothing: {events:?}");
+    }
+
+    #[test]
+    fn a_huge_turn_of_the_wheel_comes_to_an_end() {
+        let (told, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut shell = Shell::new(vec![], spatiand_shell::DesktopPanels::ALL, true);
+            shell.handle(Intent::ToggleHud);
+            let last = shell.hud().items().len() - 1;
+            let mut owed = 0.0;
+            for (up, cursor) in [(-1e30, last), (f32::INFINITY, 0), (f32::NEG_INFINITY, last), (f32::NAN, last), (f32::MAX, 0)] {
+                wheel_in_menu(&mut shell, &mut owed, up, &mut Vec::new());
+                assert_eq!(shell.hud().cursor(), cursor, "{up}");
+                assert!(owed.abs() < WHEEL_PER_ROW, "{up} leaves {owed}");
+            }
+            let _ = told.send(());
+        });
+        done.recv_timeout(std::time::Duration::from_secs(20)).expect("the menu's loop is turning still, or went wrong");
     }
 
     #[test]

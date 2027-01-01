@@ -1715,4 +1715,24 @@ mod tests {
         let mut engine = Engine::new(layout_of(c));
         assert_eq!(engine.step(&pressing(&[Button::L4]), FRAME).pad.left, (0.0, 1.0));
     }
+
+    /// `nan` and `inf` are numbers to TOML. They went on into the stick a game is given, and the
+    /// mouse never moved again.
+    #[test]
+    fn a_number_that_is_none_in_a_layout_goes_no_further() {
+        for value in ["nan", "inf", "-inf", "1e308"] {
+            let text = format!(
+                "name = \"by hand\"\n\
+                 [[sets]]\nname = \"Default\"\n\
+                 [sets.controls.groups.left_stick]\nmode = \"joystick\"\noutput = \"left\"\nsensitivity = {value}\ndeadzone = {value}\n\
+                 [sets.controls.groups.right_stick]\nmode = \"mouse\"\nsensitivity = {value}\n"
+            );
+            let mut engine = Engine::new(toml::from_str(&text).expect("parses"));
+            let over = Snapshot { left_stick: (0.5, 0.0), right_stick: (0.5, 0.0), ..Snapshot::default() };
+            let frame = hold(&mut engine, &over, 0.1);
+            let (x, y) = frame.pad.left;
+            assert!(x > 0.0 && x < 1.0 && y == 0.0, "{value}: {x} {y}");
+            assert!((1..100).contains(&frame.mouse_motion.0), "{value}: {:?}", frame.mouse_motion);
+        }
+    }
 }

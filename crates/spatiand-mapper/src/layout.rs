@@ -164,13 +164,17 @@ impl Layout {
         }
     }
 
-    /// Put right anything a hand-edited file could get wrong: no action sets at all.
+    /// Put right anything a hand-edited file could get wrong: no action sets at all, or a number
+    /// that is none ([`Mode::mend_numbers`]).
     pub fn repaired(mut self) -> Self {
         if self.sets.is_empty() {
             self.sets.push(ActionSet {
                 name: "Default".into(),
                 controls: Controls::default(),
             });
+        }
+        for controls in self.sets.iter_mut().map(|s| &mut s.controls).chain(self.layers.iter_mut().map(|l| &mut l.controls)) {
+            controls.groups.values_mut().flat_map(GroupConfig::modes).for_each(Mode::mend_numbers);
         }
         self
     }
@@ -205,7 +209,7 @@ impl Controls {
     fn each_list_of_actions(&mut self, f: &mut impl FnMut(&mut Vec<Action>)) {
         let mut of = |binding: &mut Binding| binding.activators.iter_mut().for_each(|a| f(&mut a.actions));
         self.buttons.values_mut().for_each(&mut of);
-        let modes = self.groups.values_mut().flat_map(|g| std::iter::once(&mut g.mode).chain(g.shift.as_mut().map(|s| &mut s.mode)));
+        let modes = self.groups.values_mut().flat_map(GroupConfig::modes);
         let mut items = Vec::new();
         for mode in modes {
             match mode {
@@ -368,6 +372,11 @@ pub struct GroupConfig {
 impl GroupConfig {
     pub fn new(mode: Mode) -> Self {
         Self { mode, shift: None }
+    }
+
+    /// What it does, and what it does while shifted.
+    fn modes(&mut self) -> impl Iterator<Item = &mut Mode> {
+        std::iter::once(&mut self.mode).chain(self.shift.as_mut().map(|s| &mut s.mode))
     }
 }
 
@@ -587,6 +596,40 @@ pub enum Mode {
         #[serde(default)]
         invert_y: bool,
     },
+}
+
+impl Mode {
+    /// **A number that is none in a file written by hand** -- `nan`, `inf`, or one so large that it
+    /// becomes that -- is the setting's default. TOML allows them, and one reached a game as a stick
+    /// that is nowhere, or the mouse, which never moved again.
+    fn mend_numbers(&mut self) {
+        let mend = |value: &mut f64, otherwise: f64| {
+            if !(value.abs() <= 1e6) {
+                log::warn!("a layout says {value} where it takes a number; {otherwise} it is");
+                *value = otherwise;
+            }
+        };
+        match self {
+            Mode::Joystick { sensitivity, deadzone, outer, .. } => {
+                mend(sensitivity, one());
+                mend(deadzone, stick_deadzone());
+                mend(outer, outer_ring());
+            }
+            Mode::Dpad { deadzone, .. } => mend(deadzone, dpad_deadzone()),
+            Mode::Mouse { sensitivity, .. } => mend(sensitivity, one()),
+            Mode::ScrollWheel { degrees_per_notch, .. } => mend(degrees_per_notch, notch_degrees()),
+            Mode::FlickStick { pixels_per_turn } => mend(pixels_per_turn, turn_pixels()),
+            Mode::Trigger { soft_threshold, deadzone, .. } => {
+                mend(soft_threshold, soft_pull());
+                mend(deadzone, 0.0);
+            }
+            Mode::Gyro { sensitivity, deadzone, .. } => {
+                mend(sensitivity, one());
+                mend(deadzone, gyro_deadzone());
+            }
+            Mode::None | Mode::RadialMenu { .. } | Mode::PointerClick => {}
+        }
+    }
 }
 
 fn one() -> f64 {
