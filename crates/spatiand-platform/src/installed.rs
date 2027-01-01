@@ -382,6 +382,9 @@ fn unpack_capped(file: impl std::io::Read, dst: &Path, most_bytes: u64, most_ent
         let path = entry.path().map_err(|e| e.to_string())?.into_owned();
         match entry.header().entry_type() {
             EntryType::Regular | EntryType::Continuous | EntryType::Directory => {}
+            // A word about the whole archive (GNU tar's `--format=pax`, and `git archive`'s with the
+            // commit): nothing that is unpacked. Counted below, for it is read.
+            EntryType::XGlobalHeader => {}
             EntryType::Symlink => {
                 let target = entry.link_name().map_err(|e| e.to_string())?.unwrap_or_default();
                 if !stays_inside(&path, &target) {
@@ -394,6 +397,9 @@ fn unpack_capped(file: impl std::io::Read, dst: &Path, most_bytes: u64, most_ent
         bytes = bytes.saturating_add(entry.size());
         if bytes > most_bytes {
             return Err(format!("it unpacks to more than {} MB", most_bytes >> 20));
+        }
+        if entry.header().entry_type() == EntryType::XGlobalHeader {
+            continue;
         }
         // `..` and absolute paths are refused here, and nothing is written through a link.
         if !entry.unpack_in(dst).map_err(|e| format!("{}: {e}", path.display()))? {
@@ -708,6 +714,40 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let said = unpack_capped(std::fs::File::open(&path).unwrap(), &out, 1 << 20, 100);
         assert!(said.is_err_and(|e| e.contains("more than")), "{:?}", std::fs::metadata(out.join("a")).map(|m| m.len()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// **A package with a word about the whole archive at its start installs** -- GNU tar writes one with
+    /// `--format=pax`, `git archive` always -- and it was refused as "neither a file, a folder nor a
+    /// link". It is no file of the application's, and counts for what may be unpacked.
+    #[test]
+    fn a_package_with_a_global_header_installs() {
+        let dir = temp("global");
+        let path = dir.join("global.spatiapp");
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::fs::File::create(&path).unwrap(), flate2::Compression::fast()));
+        let word = b"52 comment=25b2c068aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        let mut add = |name: &str, kind, text: &[u8]| {
+            let mut header = tar::Header::new_ustar();
+            // (As GNU tar names it: a path the archive's own files are refused for.)
+            header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_entry_type(kind);
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, text).unwrap();
+        };
+        add("/tmp/GlobalHead.71.1", tar::EntryType::XGlobalHeader, word);
+        add(&format!("quake/{MANIFEST}"), tar::EntryType::Regular, MANIFEST_TEXT.as_bytes());
+        add("quake/bin/run.sh", tar::EntryType::Regular, b"#!/bin/sh\n");
+        add("quake/icon.png", tar::EntryType::Regular, b"png");
+        builder.into_inner().unwrap().finish().unwrap();
+        let apps = dir.join("apps");
+        let installed = install_into(&apps, &path);
+        assert_eq!(installed.as_ref().map(|i| i.manifest.id.as_str()), Ok("quake"), "{:?}", installed.as_ref().err());
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        assert!(unpack_capped(std::fs::File::open(&path).unwrap(), &out, 10, 100).is_err_and(|e| e.contains("more than")));
+        assert!(unpack_capped(std::fs::File::open(&path).unwrap(), &out, 1 << 20, 3).is_err_and(|e| e.contains("more than")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

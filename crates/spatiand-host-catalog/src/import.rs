@@ -50,8 +50,12 @@ pub fn candidates(entries: &[DesktopEntry], catalog: &Catalog) -> Vec<Candidate>
     out
 }
 
-/// A catalogue entry for a desktop entry, or `None` for one with nothing to run.
+/// A catalogue entry for a desktop entry, or `None` for one with nothing to run, and for one the
+/// session's bus starts: that opens on this computer's own desktop, never in the host's display.
 pub fn from_entry(entry: &DesktopEntry) -> Option<App> {
+    if entry.started_by_the_bus() {
+        return None;
+    }
     let command = spatiand_platform::launch::split_command(&entry.exec);
     let (program, args) = command.split_first()?;
     let id = id_for(entry);
@@ -158,6 +162,13 @@ mod tests {
             path: PathBuf::from(format!("/usr/share/applications/{file}")),
             working_dir: None,
         }
+    }
+
+    /// One that only the bus starts would open on the computer's own desktop.
+    #[test]
+    fn what_the_bus_starts_is_not_offered() {
+        assert!(from_entry(&entry("org.example.Bus.desktop", "Bus", "gapplication launch org.example.Bus")).is_none());
+        assert!(from_entry(&entry("org.example.Own.desktop", "Own", "own")).is_some());
     }
 
     #[test]

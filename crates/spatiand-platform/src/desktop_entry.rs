@@ -30,6 +30,27 @@ pub struct DesktopEntry {
     pub working_dir: Option<PathBuf>,
 }
 
+/// What starts an application that is started over the session's bus: GLib's own program for it, with
+/// the application's id after it.
+const BY_THE_BUS: &str = "gapplication launch ";
+
+impl DesktopEntry {
+    /// Whether the session's bus starts it, and not whoever runs `exec`: it opens where the session's
+    /// services were told to, whatever is in the environment of the one that asked.
+    pub fn started_by_the_bus(&self) -> bool {
+        self.exec.starts_with(BY_THE_BUS)
+    }
+}
+
+/// How an entry without an `Exec` is started, which is one that says `DBusActivatable` (the
+/// specification asks for `Exec` of the others alone): the bus starts what owns the name the file is
+/// called by. None where that is no such name, or GLib's program is not installed.
+fn over_the_bus(path: &Path) -> Option<String> {
+    let id = path.file_stem()?.to_str()?;
+    let part = |p: &str| !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    (id.contains('.') && id.split('.').all(part) && is_there(BY_THE_BUS.split(' ').next()?)).then(|| format!("{BY_THE_BUS}{id}"))
+}
+
 /// The standard search path, most specific first.
 ///
 /// `XDG_DATA_HOME` before the system directories, so a user's own entry shadows a packaged one
@@ -145,6 +166,7 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
     let mut categories = Vec::new();
     let (mut only_in, mut not_in, mut try_exec) = (None, None, None);
     let mut working_dir = None;
+    let mut by_bus = false;
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -180,6 +202,7 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
                     .collect()
             }
             "NoDisplay" | "Hidden" => hidden |= value.eq_ignore_ascii_case("true"),
+            "DBusActivatable" => by_bus = value.eq_ignore_ascii_case("true"),
             "OnlyShowIn" => only_in = Some(value),
             "NotShowIn" => not_in = Some(value),
             "TryExec" => try_exec = Some(unescape(value)),
@@ -205,7 +228,11 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
         return None;
     }
     let name = name?;
-    let exec = command_line(&exec?, &name, icon.as_deref(), path);
+    let exec = match exec.filter(|e| !e.is_empty()) {
+        Some(exec) => command_line(&exec, &name, icon.as_deref(), path),
+        None if by_bus => over_the_bus(path)?,
+        None => return None,
+    };
     if exec.is_empty() {
         return None;
     }
@@ -401,6 +428,31 @@ mod tests {
         assert_eq!(entry("Path=\n").working_dir, None);
         assert_eq!(entry("").working_dir, None);
         assert_eq!(entry("[Desktop Action Other]\nPath=/elsewhere\n").working_dir, None);
+    }
+
+    /// **An application with `DBusActivatable` and no `Exec` is listed**, and started over the bus by the
+    /// name its file has: the specification asks for `Exec` only of the others, and it was left out.
+    #[test]
+    fn an_application_the_bus_starts_is_listed() {
+        let dir = std::env::temp_dir().join(format!("spatiand-by-the-bus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = |file: &str, more: &str| std::fs::write(dir.join(file), format!("[Desktop Entry]\nType=Application\nName={file}\n{more}")).unwrap();
+        entry("org.example.Only-Bus.desktop", "DBusActivatable=true\n");
+        entry("org.example.Both.desktop", "DBusActivatable=true\nExec=both --new\n");
+        entry("org.example.Neither.desktop", "DBusActivatable=false\n");
+        entry("no name of the bus.desktop", "DBusActivatable=true\n");
+        let found = scan_in(&[dir.clone()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let of = |name: &str| found.iter().find(|e| e.name == format!("{name}.desktop"));
+        assert_eq!(of("org.example.Both").map(|e| (e.exec.as_str(), e.started_by_the_bus())), Some(("both --new", false)));
+        assert!(of("org.example.Neither").is_none() && of("no name of the bus").is_none());
+        let by_bus = of("org.example.Only-Bus");
+        if is_there("gapplication") {
+            assert_eq!(by_bus.map(|e| (e.exec.as_str(), e.started_by_the_bus())), Some(("gapplication launch org.example.Only-Bus", true)));
+        } else {
+            assert!(by_bus.is_none(), "nothing here can start it");
+        }
     }
 
     #[test]

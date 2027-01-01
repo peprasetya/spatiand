@@ -12,6 +12,9 @@ toml.workspace = true
 # Installed applications arrive as gzipped tars (`installed`).
 tar = "0.4"
 flate2 = "1"
+# The applications' log kept short while they write to it (`launch`), on the file's own events:
+# inotify on Linux and Android, FSEvents on the Mac, as the applications' folders are watched.
+notify = "9"
 
 # How the phone starts a program (`spawn`), and its tests on Linux.
 [target.'cfg(target_os = "android")'.dependencies]

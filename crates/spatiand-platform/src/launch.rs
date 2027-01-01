@@ -111,8 +111,45 @@ pub fn open_app_log(program: &str) -> Option<std::fs::File> {
     // them. Without it the file is one undifferentiated stream from every app of the session.
     let _ = writeln!(file, "\n=== {program} ===");
     let _ = file.flush();
+    keep_short(&path, &file);
     Some(file)
 }
+
+/// The log as it is watched for its length, and which file that is (its device and number).
+static WATCHED: Mutex<Option<((u64, u64), notify::RecommendedWatcher)>> = Mutex::new(None);
+
+/// Keep the log within [`APP_LOG_LIMIT`] while the applications write to it, and not only as one
+/// starts: one left open for days, complaining at every frame, filled the disk by itself.
+fn keep_short(path: &std::path::Path, file: &std::fs::File) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(this) = file.metadata().map(|m| (m.dev(), m.ino())) else { return };
+    let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    // (Another file where it was removed and made anew.)
+    if watched.as_ref().is_some_and(|(which, _)| *which == this) {
+        return;
+    }
+    match watch_length(path) {
+        Ok(watcher) => *watched = Some((this, watcher)),
+        Err(e) => log::warn!("{} is not watched ({e}): it is emptied only as an application starts", path.display()),
+    }
+}
+
+/// Empty the file whenever what is written to it has made it too long. Told by the system (inotify,
+/// the Mac's FSEvents): with nothing written nothing is done. While much is, it is looked at once in
+/// [`BETWEEN_LOOKS`] and not at every line; what is written meanwhile is told after.
+fn watch_length(path: &std::path::Path) -> notify::Result<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let file = path.to_path_buf();
+    let wrote = move |_: notify::Result<notify::Event>| {
+        start_again_if_long(&file);
+        std::thread::sleep(BETWEEN_LOOKS);
+    };
+    let mut watcher = notify::RecommendedWatcher::new(wrote, notify::Config::default().with_event_kinds(notify::EventKindMask::MODIFY_DATA))?;
+    watcher.watch(path, notify::RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+const BETWEEN_LOOKS: Duration = Duration::from_secs(1);
 
 /// Empty the log once it is past [`APP_LOG_LIMIT`]. Emptied and not removed: the applications that
 /// are running have it open, and would write on into a file that is no longer to be seen and
@@ -252,10 +289,12 @@ pub fn wayland_arguments(program: &str, existing: &[String]) -> Vec<String> {
     if existing.iter().any(|a| a.starts_with("--ozone-platform")) {
         return Vec::new();
     }
+    // Older builds need the feature switched on as well as selected. With the features its own line
+    // switches on: Chromium heeds only the last of a switch, and ours comes last.
+    let own = existing.iter().rev().find_map(|a| a.strip_prefix("--enable-features=")).filter(|f| !f.is_empty());
     vec![
         "--ozone-platform=wayland".to_string(),
-        // Older builds need the feature switched on as well as selected.
-        "--enable-features=UseOzonePlatform,WaylandWindowDecorations".to_string(),
+        format!("--enable-features={}{}UseOzonePlatform,WaylandWindowDecorations", own.unwrap_or_default(), if own.is_some() { "," } else { "" }),
     ]
 }
 
@@ -837,6 +876,16 @@ mod tests {
         assert!(wayland_arguments("google-chrome", &line[1..]).is_empty());
     }
 
+    /// **The features a program's own line switches on stay on**: Chromium heeds only the last
+    /// `--enable-features`, and that was ours.
+    #[test]
+    fn the_features_a_line_switches_on_are_kept() {
+        let line = ["--enable-features=Old".to_string(), "--enable-features=VaapiVideoDecoder,Other<Trial".to_string(), "--incognito".to_string()];
+        let extra = wayland_arguments("google-chrome", &line);
+        assert_eq!(extra, ["--ozone-platform=wayland", "--enable-features=VaapiVideoDecoder,Other<Trial,UseOzonePlatform,WaylandWindowDecorations"]);
+        assert_eq!(wayland_arguments("google-chrome", &[])[1], "--enable-features=UseOzonePlatform,WaylandWindowDecorations");
+    }
+
     #[test]
     fn a_desktop_file_that_already_chose_is_not_overridden() {
         // Some ship --ozone-platform-hint=auto. Adding a second, contradictory flag is worse
@@ -897,6 +946,28 @@ mod tests {
         writeln!(append(), "=== next ===").unwrap();
         running.write_all(b"why it ended\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "=== next ===\nwhy it ended\n");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// **The log is kept short while an application runs on**: its length was looked at only as one
+    /// started, and a single one that complains at every frame filled the disk.
+    #[test]
+    fn a_log_that_grows_while_nothing_is_started_is_emptied() {
+        let path = std::env::temp_dir().join(format!("spatiand-apps-log-grows-{}", std::process::id()));
+        let mut running = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        // (By itself: of `keep_short` there is one in a process, and the other tests start programs.)
+        let _watched = watch_length(&path).unwrap();
+        let long = || std::fs::metadata(&path).unwrap().len() > APP_LOG_LIMIT;
+        // Twice: as it is emptied it is watched on.
+        for _ in 0..2 {
+            running.write_all(&vec![b'x'; APP_LOG_LIMIT as usize]).unwrap();
+            running.write_all(b"and one more\n").unwrap();
+            let since = Instant::now();
+            while long() && since.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!long(), "it grows without end");
+        }
         std::fs::remove_file(path).unwrap();
     }
 

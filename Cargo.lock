@@ -5094,6 +5094,7 @@ dependencies = [
  "flate2",
  "libc",
  "log",
+ "notify",
  "serde",
  "tar",
  "toml",

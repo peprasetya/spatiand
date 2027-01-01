@@ -12,6 +12,7 @@
 //!
 //! Portable by construction — the same directories exist on any freedesktop system.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Themes to search, in order.
@@ -37,13 +38,18 @@ const SIZES: &[&str] = &[
 ];
 
 fn icon_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(&home).join(".local/share/icons"));
-        roots.push(PathBuf::from(&home).join(".icons"));
-    }
-    for dir in std::env::var("XDG_DATA_DIRS")
-        .unwrap_or_else(|_| "/usr/local/share:/usr/share".into())
+    icon_roots_of(|name| std::env::var_os(name))
+}
+
+/// The folders icons are in, the user's own first: `$XDG_DATA_HOME`'s, which is `~/.local/share`'s
+/// where it is not set, as the applications' entries are looked for.
+fn icon_roots_of(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let home = env("HOME").map(PathBuf::from);
+    let own = env("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| Some(home.as_ref()?.join(".local/share")));
+    let mut roots: Vec<PathBuf> = own.into_iter().map(|d| d.join("icons")).chain(home.map(|h| h.join(".icons"))).collect();
+    for dir in env("XDG_DATA_DIRS")
+        .and_then(|dirs| dirs.into_string().ok())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into())
         .split(':')
         .filter(|d| !d.is_empty())
     {
@@ -164,6 +170,15 @@ mod tests {
         assert_eq!(["foo.png", "foo.svg", "foo.xpm", "foo"].map(bare), ["foo"; 4]);
         assert_eq!(["org.kde.dolphin", "png", "jpng"].map(bare), ["org.kde.dolphin", "png", "jpng"]);
         assert_eq!(bare(".png"), ".png");
+    }
+
+    /// **The icons in `$XDG_DATA_HOME` are found**: the entries there were, and had none.
+    #[test]
+    fn the_users_own_icons_are_where_the_users_own_entries_are() {
+        let roots = |set: &[(&str, &str)]| icon_roots_of(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into()));
+        let paths = |of: &[&str]| of.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(roots(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d"), ("XDG_DATA_DIRS", "/s")]), paths(&["/d/icons", "/h/.icons", "/s/icons"]));
+        assert_eq!(roots(&[("HOME", "/h"), ("XDG_DATA_HOME", "")]), paths(&["/h/.local/share/icons", "/h/.icons", "/usr/local/share/icons", "/usr/share/icons"]));
     }
 
     #[test]
