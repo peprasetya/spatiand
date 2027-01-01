@@ -104,21 +104,39 @@ impl Change {
     }
 }
 
-/// A note's name as its file's: lower case, letters, digits and hyphens.
+/// The longest name of a note's file, in letters.
+const LONGEST_NAME: usize = 40;
+
+/// A note's name as its file's: lower case, letters, digits and hyphens. A file's name is its own.
+///
+/// **What such a name cannot say is told by a tag at its end** (2027-01-01): "c++" was the note "c",
+/// and two names alike in their first 40 letters were one note, the second written over the first. A
+/// name with another sign in it, or a longer one, ends in six digits of the whole of it. Capitals, the
+/// marks between words and quotation marks are only ways to write a name, and make no other of it.
 fn slug(name: &str) -> Option<String> {
     let mut out = String::new();
-    for c in name.trim().trim_end_matches(".md").chars() {
+    let mut lost = false;
+    let name = name.trim().trim_end_matches(".md");
+    for c in name.chars() {
         match c {
-            c if c.is_alphanumeric() => out.extend(c.to_lowercase()),
-            ' ' | '-' | '_' | '/' | '.' | ':' if !out.ends_with('-') && !out.is_empty() => out.push('-'),
-            _ => {}
-        }
-        if out.chars().count() >= 40 {
-            break;
+            c if c.is_alphanumeric() => out.extend(c.to_lowercase().filter(|c| c.is_alphanumeric())),
+            '-' | '_' | '/' | '.' | ':' => out.push('-'),
+            c if c.is_whitespace() => out.push('-'),
+            '\'' | '"' | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}' => {}
+            _ => lost = true,
         }
     }
-    let out = out.trim_end_matches('-').to_string();
-    (!out.is_empty() && out != "index" && out != "log").then_some(out)
+    let mut out = out.split('-').filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-");
+    if out.is_empty() {
+        return None;
+    }
+    if lost || out.chars().count() > LONGEST_NAME {
+        let whole = name.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+        let tag: String = bssl_crypto::digest::Sha256::hash(whole.as_bytes()).iter().take(3).map(|b| format!("{b:02x}")).collect();
+        let start: String = out.chars().take(LONGEST_NAME - 7).collect();
+        out = format!("{}-{tag}", start.trim_end_matches('-'));
+    }
+    (out != "index" && out != "log").then_some(out)
 }
 
 fn one_line(text: &str, most: usize) -> String {
@@ -549,6 +567,37 @@ mod tests {
         m.write("tea", "", "").unwrap();
         assert!(m.list().is_empty() && m.read("tea").is_none());
         assert_eq!(m.log().iter().map(|c| c.what.as_str()).collect::<Vec<_>>(), ["wrote", "changed", "changed", "forgot"]);
+    }
+
+    /// **Names that differ are two notes** (2027-01-01): in a sign, or after their first 40 letters.
+    #[test]
+    fn notes_whose_names_differ_are_two_notes() {
+        let m = memory("names");
+        // One from before is found by its file's name, and keeps it.
+        std::fs::create_dir_all(m.folder()).unwrap();
+        let old = "the-long-list-of-everything-to-take-on-t";
+        std::fs::write(m.folder().join(format!("{old}.md")), "Boots.\n").unwrap();
+        for (name, text) in [("c", "The letter."), ("C++", "Templates."), ("C#", "Properties.")] {
+            m.write(name, "", text).unwrap();
+        }
+        let long = "the long list of everything to take on the journey to";
+        m.write(&format!("{long} Kyoto"), "", "A coat.").unwrap();
+        m.write(&format!("{long} Hanoi"), "", "A hat.").unwrap();
+        let says = |name: &str| m.read(name).unwrap_or_default().trim().to_string();
+        assert_eq!([says("c"), says("c++"), says("c#"), says(old)], ["The letter.", "Templates.", "Properties.", "Boots."]);
+        assert_eq!([says(&format!("{long} kyoto")), says(&format!("{long} hanoi"))], ["A coat.", "A hat."]);
+        // Each is listed, and found again by the name it is listed by.
+        let listed = m.list();
+        assert_eq!(listed.len(), 6, "{listed:?}");
+        for note in &listed {
+            assert_eq!(slug(&note.name).as_deref(), Some(note.name.as_str()));
+            assert!(note.name.chars().count() <= LONGEST_NAME && m.read(&note.name).is_some(), "{note:?}");
+        }
+        // Another way to write a name is no other name.
+        assert_eq!(slug("Mother's Birthday").as_deref(), Some("mothers-birthday"));
+        assert_eq!(slug(" mothers_birthday.md").as_deref(), Some("mothers-birthday"));
+        assert_eq!((slug("++"), slug("index")), (None, None));
+        let _ = std::fs::remove_dir_all(m.folder());
     }
 
     #[test]
