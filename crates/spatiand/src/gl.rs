@@ -556,6 +556,48 @@ fn external_frag() -> String {
         .replace("vec2 size = vec2(textureSize(u_tex, 0));", "vec2 size = max(u_size, vec2(1.0));")
 }
 
+/// The program of one of the pipelines that show a picture all around the buddy -- the sky, an
+/// application's eye views, the bubbles' glass that the sky is seen in -- with the sampler `name`
+/// an external image's: the same source otherwise. Built the first time such a picture is the room,
+/// which is only where the quads' own is ([`external_shader`]); said once where this GL does not
+/// build it, and the picture is then drawn as before there was one.
+unsafe fn surrounding_external(gl: &ffi::Gles2, vert: &str, frag: &str, name: &str) -> Option<u32> {
+    let frag = frag.replace(&format!("uniform sampler2D {name};"), &format!("uniform samplerExternalOES {name};"));
+    match link_with(gl, vert, &frag, Some(EXTERNAL_EXTENSION)) {
+        Ok(program) => {
+            log::info!("the shader for surroundings that are an external image is built ({name})");
+            Some(program)
+        }
+        Err(why) => {
+            log::warn!("the shader for surroundings that are an external image is not built ({name}: {why}): such a picture is drawn wrongly");
+            None
+        }
+    }
+}
+
+/// A pipeline's program, and the one for a picture that is an external image, once one has come.
+struct Surrounding<P> {
+    plain: P,
+    external: std::cell::OnceCell<Option<P>>,
+}
+
+impl<P> Surrounding<P> {
+    fn new(plain: P) -> Self {
+        Surrounding { plain, external: std::cell::OnceCell::new() }
+    }
+
+    /// Which of the two draws a picture, and the target it is bound by, as
+    /// [`QuadPipeline::program_for`] has it for a window's.
+    fn program_for(&self, external: bool, build: impl FnOnce() -> Option<P>) -> (&P, u32) {
+        if external && draws_external() {
+            if let Some(program) = self.external.get_or_init(build) {
+                return (program, ffi::TEXTURE_EXTERNAL_OES);
+            }
+        }
+        (&self.plain, ffi::TEXTURE_2D)
+    }
+}
+
 unsafe fn build_external(gl: &ffi::Gles2) -> Option<QuadProgram> {
     let raw = gl.GetString(ffi::EXTENSIONS);
     let offered = !raw.is_null() && std::ffi::CStr::from_ptr(raw as *const _).to_string_lossy().split(' ').any(|e| e == EXTERNAL_EXTENSION);
@@ -777,8 +819,12 @@ impl QuadPipeline {
 pub type UvRect = (f32, f32, f32, f32);
 
 pub struct SkyPipeline {
-    program: u32,
+    programs: Surrounding<SkyProgram>,
     vao: u32,
+}
+
+struct SkyProgram {
+    program: u32,
     loc_sky: i32,
     loc_inv_vp: i32,
     loc_rect: i32,
@@ -787,23 +833,28 @@ pub struct SkyPipeline {
     loc_brightness: i32,
 }
 
+impl SkyProgram {
+    unsafe fn of(gl: &ffi::Gles2, program: u32) -> SkyProgram {
+        let name = |s: &str| std::ffi::CString::new(s).unwrap();
+        SkyProgram {
+            program,
+            loc_sky: gl.GetUniformLocation(program, name("u_sky").as_ptr()),
+            loc_inv_vp: gl.GetUniformLocation(program, name("u_inv_vp").as_ptr()),
+            loc_rect: gl.GetUniformLocation(program, name("u_rect").as_ptr()),
+            loc_yaw: gl.GetUniformLocation(program, name("u_yaw").as_ptr()),
+            loc_hemisphere: gl.GetUniformLocation(program, name("u_hemisphere").as_ptr()),
+            loc_brightness: gl.GetUniformLocation(program, name("u_brightness").as_ptr()),
+        }
+    }
+}
+
 impl SkyPipeline {
     pub fn new(renderer: &mut GlesRenderer, quads: &QuadPipeline) -> Result<Self, String> {
         let vao = quads.quad.vao;
         renderer
             .with_context(|gl| unsafe {
-                let program = link(gl, SKY_VERT, SKY_FRAG)?;
-                let name = |s: &str| std::ffi::CString::new(s).unwrap();
-                Ok(Self {
-                    program,
-                    vao,
-                    loc_sky: gl.GetUniformLocation(program, name("u_sky").as_ptr()),
-                    loc_inv_vp: gl.GetUniformLocation(program, name("u_inv_vp").as_ptr()),
-                    loc_rect: gl.GetUniformLocation(program, name("u_rect").as_ptr()),
-                    loc_yaw: gl.GetUniformLocation(program, name("u_yaw").as_ptr()),
-                    loc_hemisphere: gl.GetUniformLocation(program, name("u_hemisphere").as_ptr()),
-                    loc_brightness: gl.GetUniformLocation(program, name("u_brightness").as_ptr()),
-                })
+                let plain = SkyProgram::of(gl, link(gl, SKY_VERT, SKY_FRAG)?);
+                Ok(Self { programs: Surrounding::new(plain), vao })
             })
             .map_err(|e| format!("no GL context: {e}"))?
     }
@@ -814,6 +865,9 @@ impl SkyPipeline {
     /// the sky is at infinity, and letting the eye offset through makes the background shift
     /// with the neck model, which reads as the world sliding around you.
     ///
+    /// `external`: the picture is one GL holds only as an external image
+    /// ([`crate::scene::client_picture`]).
+    ///
     /// # Safety
     /// Context must be current.
     #[allow(clippy::too_many_arguments)]
@@ -821,31 +875,35 @@ impl SkyPipeline {
         &self,
         gl: &ffi::Gles2,
         texture: u32,
+        external: bool,
         inv_view_projection: &Mat4,
         rect: UvRect,
         yaw_offset: f32,
         hemisphere: bool,
         brightness: f32,
     ) {
-        gl.UseProgram(self.program);
+        let (p, target) = self.programs.program_for(external, || {
+            surrounding_external(gl, SKY_VERT, SKY_FRAG, "u_sky").map(|program| SkyProgram::of(gl, program))
+        });
+        gl.UseProgram(p.program);
         gl.BindVertexArray(self.vao);
         // Opaque and behind everything: no blending, and nothing has been drawn yet, so there
         // is nothing to blend against anyway.
         gl.Disable(ffi::BLEND);
 
         gl.ActiveTexture(ffi::TEXTURE0);
-        gl.BindTexture(ffi::TEXTURE_2D, texture);
-        gl.Uniform1i(self.loc_sky, 0);
+        gl.BindTexture(target, texture);
+        gl.Uniform1i(p.loc_sky, 0);
         gl.UniformMatrix4fv(
-            self.loc_inv_vp,
+            p.loc_inv_vp,
             1,
             ffi::FALSE,
             inv_view_projection.to_cols_array().as_ptr(),
         );
-        gl.Uniform4f(self.loc_rect, rect.0, rect.1, rect.2, rect.3);
-        gl.Uniform1f(self.loc_yaw, yaw_offset);
-        gl.Uniform1i(self.loc_hemisphere, i32::from(hemisphere));
-        gl.Uniform1f(self.loc_brightness, brightness);
+        gl.Uniform4f(p.loc_rect, rect.0, rect.1, rect.2, rect.3);
+        gl.Uniform1f(p.loc_yaw, yaw_offset);
+        gl.Uniform1i(p.loc_hemisphere, i32::from(hemisphere));
+        gl.Uniform1f(p.loc_brightness, brightness);
 
         gl.DrawArrays(ffi::TRIANGLES, 0, 6);
         gl.BindVertexArray(0);
@@ -854,8 +912,12 @@ impl SkyPipeline {
 
 /// An application's eye views, filling the view. See [`PROJECTION_FRAG`].
 pub struct ProjectionPipeline {
-    program: u32,
+    programs: Surrounding<ProjectionProgram>,
     vao: u32,
+}
+
+struct ProjectionProgram {
+    program: u32,
     loc_tex: i32,
     loc_inv_vp: i32,
     loc_to_frame: i32,
@@ -863,22 +925,27 @@ pub struct ProjectionPipeline {
     loc_rect: i32,
 }
 
+impl ProjectionProgram {
+    unsafe fn of(gl: &ffi::Gles2, program: u32) -> ProjectionProgram {
+        let name = |s: &str| std::ffi::CString::new(s).unwrap();
+        ProjectionProgram {
+            program,
+            loc_tex: gl.GetUniformLocation(program, name("u_tex").as_ptr()),
+            loc_inv_vp: gl.GetUniformLocation(program, name("u_inv_vp").as_ptr()),
+            loc_to_frame: gl.GetUniformLocation(program, name("u_to_frame").as_ptr()),
+            loc_tan: gl.GetUniformLocation(program, name("u_tan").as_ptr()),
+            loc_rect: gl.GetUniformLocation(program, name("u_rect").as_ptr()),
+        }
+    }
+}
+
 impl ProjectionPipeline {
     pub fn new(renderer: &mut GlesRenderer, quads: &QuadPipeline) -> Result<Self, String> {
         let vao = quads.quad.vao;
         renderer
             .with_context(|gl| unsafe {
-                let program = link(gl, SKY_VERT, PROJECTION_FRAG)?;
-                let name = |s: &str| std::ffi::CString::new(s).unwrap();
-                Ok(Self {
-                    program,
-                    vao,
-                    loc_tex: gl.GetUniformLocation(program, name("u_tex").as_ptr()),
-                    loc_inv_vp: gl.GetUniformLocation(program, name("u_inv_vp").as_ptr()),
-                    loc_to_frame: gl.GetUniformLocation(program, name("u_to_frame").as_ptr()),
-                    loc_tan: gl.GetUniformLocation(program, name("u_tan").as_ptr()),
-                    loc_rect: gl.GetUniformLocation(program, name("u_rect").as_ptr()),
-                })
+                let plain = ProjectionProgram::of(gl, link(gl, SKY_VERT, PROJECTION_FRAG)?);
+                Ok(Self { programs: Surrounding::new(plain), vao })
             })
             .map_err(|e| format!("no GL context: {e}"))?
     }
@@ -889,35 +956,40 @@ impl ProjectionPipeline {
     /// already drawn from the eye, and letting the neck model through again would count it
     /// twice. `to_frame` turns a world direction into the camera the picture was drawn with;
     /// `tangents` are that eye's field of view as `(left, right, down, up)`; `rect` is
-    /// `(u0, v0, u1, v1)`.
+    /// `(u0, v0, u1, v1)`. `external`: as the sky's ([`SkyPipeline::draw`]).
     ///
     /// # Safety
     /// Context must be current.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn draw(
         &self,
         gl: &ffi::Gles2,
         texture: u32,
+        external: bool,
         inv_view_projection: &Mat4,
         to_frame: &Mat3,
         tangents: [f32; 4],
         rect: UvRect,
     ) {
-        gl.UseProgram(self.program);
+        let (p, target) = self.programs.program_for(external, || {
+            surrounding_external(gl, SKY_VERT, PROJECTION_FRAG, "u_tex").map(|program| ProjectionProgram::of(gl, program))
+        });
+        gl.UseProgram(p.program);
         gl.BindVertexArray(self.vao);
         // Opaque and behind everything, as the sky is.
         gl.Disable(ffi::BLEND);
         gl.ActiveTexture(ffi::TEXTURE0);
-        gl.BindTexture(ffi::TEXTURE_2D, texture);
-        gl.Uniform1i(self.loc_tex, 0);
+        gl.BindTexture(target, texture);
+        gl.Uniform1i(p.loc_tex, 0);
         gl.UniformMatrix4fv(
-            self.loc_inv_vp,
+            p.loc_inv_vp,
             1,
             ffi::FALSE,
             inv_view_projection.to_cols_array().as_ptr(),
         );
-        gl.UniformMatrix3fv(self.loc_to_frame, 1, ffi::FALSE, to_frame.to_cols_array().as_ptr());
-        gl.Uniform4f(self.loc_tan, tangents[0], tangents[1], tangents[2], tangents[3]);
-        gl.Uniform4f(self.loc_rect, rect.0, rect.1, rect.2, rect.3);
+        gl.UniformMatrix3fv(p.loc_to_frame, 1, ffi::FALSE, to_frame.to_cols_array().as_ptr());
+        gl.Uniform4f(p.loc_tan, tangents[0], tangents[1], tangents[2], tangents[3]);
+        gl.Uniform4f(p.loc_rect, rect.0, rect.1, rect.2, rect.3);
         gl.DrawArrays(ffi::TRIANGLES, 0, 6);
         gl.BindVertexArray(0);
     }
@@ -940,8 +1012,14 @@ pub struct BubbleParams<'a> {
 }
 
 pub struct BubblePipeline {
-    program: u32,
+    programs: Surrounding<BubbleProgram>,
+    /// Whether the environment bound for this pass is an external image ([`Self::begin`]).
+    external: std::cell::Cell<bool>,
     vao: u32,
+}
+
+struct BubbleProgram {
+    program: u32,
     loc_mvp: i32,
     loc_sky: i32,
     loc_icon: i32,
@@ -957,36 +1035,49 @@ pub struct BubblePipeline {
     loc_appear: i32,
 }
 
+impl BubbleProgram {
+    unsafe fn of(gl: &ffi::Gles2, program: u32) -> BubbleProgram {
+        let name = |s: &str| std::ffi::CString::new(s).unwrap();
+        let at = |s: &str| gl.GetUniformLocation(program, name(s).as_ptr());
+        BubbleProgram {
+            program,
+            loc_mvp: at("u_mvp"),
+            loc_sky: at("u_sky"),
+            loc_icon: at("u_icon"),
+            loc_rect: at("u_rect"),
+            loc_yaw: at("u_yaw"),
+            loc_hemisphere: at("u_hemisphere"),
+            loc_basis: at("u_basis"),
+            loc_view_dir: at("u_view_dir"),
+            loc_light_dir: at("u_light_dir"),
+            loc_focus: at("u_focus"),
+            loc_has_icon: at("u_has_icon"),
+            loc_accent: at("u_accent"),
+            loc_appear: at("u_appear"),
+        }
+    }
+}
+
 impl BubblePipeline {
     pub fn new(renderer: &mut GlesRenderer, quads: &QuadPipeline) -> Result<Self, String> {
         let vao = quads.quad.vao;
         renderer
             .with_context(|gl| unsafe {
-                let program = link(gl, QUAD_VERT, BUBBLE_FRAG)?;
-                let name = |s: &str| std::ffi::CString::new(s).unwrap();
-                let at = |s: &str| gl.GetUniformLocation(program, name(s).as_ptr());
-                Ok(Self {
-                    program,
-                    vao,
-                    loc_mvp: at("u_mvp"),
-                    loc_sky: at("u_sky"),
-                    loc_icon: at("u_icon"),
-                    loc_rect: at("u_rect"),
-                    loc_yaw: at("u_yaw"),
-                    loc_hemisphere: at("u_hemisphere"),
-                    loc_basis: at("u_basis"),
-                    loc_view_dir: at("u_view_dir"),
-                    loc_light_dir: at("u_light_dir"),
-                    loc_focus: at("u_focus"),
-                    loc_has_icon: at("u_has_icon"),
-                    loc_accent: at("u_accent"),
-                    loc_appear: at("u_appear"),
-                })
+                let plain = BubbleProgram::of(gl, link(gl, QUAD_VERT, BUBBLE_FRAG)?);
+                Ok(Self { programs: Surrounding::new(plain), external: std::cell::Cell::new(false), vao })
             })
             .map_err(|e| format!("no GL context: {e}"))?
     }
 
+    /// The program of this pass, and the target its environment is bound by.
+    unsafe fn program(&self, gl: &ffi::Gles2) -> (&BubbleProgram, u32) {
+        self.programs.program_for(self.external.get(), || {
+            surrounding_external(gl, QUAD_VERT, BUBBLE_FRAG, "u_sky").map(|program| BubbleProgram::of(gl, program))
+        })
+    }
+
     /// Bind the environment. Called once per eye; the per-bubble state is in [`Self::draw`].
+    /// `external`: as the sky's ([`SkyPipeline::draw`]).
     ///
     /// # Safety
     /// Context must be current.
@@ -994,55 +1085,59 @@ impl BubblePipeline {
         &self,
         gl: &ffi::Gles2,
         sky: u32,
+        external: bool,
         rect: UvRect,
         yaw_offset: f32,
         hemisphere: bool,
     ) {
-        gl.UseProgram(self.program);
+        self.external.set(external);
+        let (p, target) = self.program(gl);
+        gl.UseProgram(p.program);
         gl.Enable(ffi::BLEND);
         gl.BlendFunc(ffi::SRC_ALPHA, ffi::ONE_MINUS_SRC_ALPHA);
         gl.ActiveTexture(ffi::TEXTURE0);
-        gl.BindTexture(ffi::TEXTURE_2D, sky);
-        gl.Uniform1i(self.loc_sky, 0);
-        gl.Uniform4f(self.loc_rect, rect.0, rect.1, rect.2, rect.3);
-        gl.Uniform1f(self.loc_yaw, yaw_offset);
-        gl.Uniform1i(self.loc_hemisphere, i32::from(hemisphere));
+        gl.BindTexture(target, sky);
+        gl.Uniform1i(p.loc_sky, 0);
+        gl.Uniform4f(p.loc_rect, rect.0, rect.1, rect.2, rect.3);
+        gl.Uniform1f(p.loc_yaw, yaw_offset);
+        gl.Uniform1i(p.loc_hemisphere, i32::from(hemisphere));
     }
 
     /// # Safety
     /// Context must be current, and [`Self::begin`] must have run for this eye.
     pub unsafe fn draw(&self, gl: &ffi::Gles2, params: &BubbleParams) {
-        gl.UseProgram(self.program);
+        let (p, _) = self.program(gl);
+        gl.UseProgram(p.program);
         gl.BindVertexArray(self.vao);
 
         gl.UniformMatrix4fv(
-            self.loc_mvp,
+            p.loc_mvp,
             1,
             ffi::FALSE,
             params.mvp.to_cols_array().as_ptr(),
         );
         gl.UniformMatrix3fv(
-            self.loc_basis,
+            p.loc_basis,
             1,
             ffi::FALSE,
             params.basis.to_cols_array().as_ptr(),
         );
         gl.Uniform3f(
-            self.loc_view_dir,
+            p.loc_view_dir,
             params.view_dir.x,
             params.view_dir.y,
             params.view_dir.z,
         );
         gl.Uniform3f(
-            self.loc_light_dir,
+            p.loc_light_dir,
             params.light_dir.x,
             params.light_dir.y,
             params.light_dir.z,
         );
-        gl.Uniform1f(self.loc_focus, params.focus);
-        gl.Uniform1f(self.loc_appear, params.appear);
+        gl.Uniform1f(p.loc_focus, params.focus);
+        gl.Uniform1f(p.loc_appear, params.appear);
         gl.Uniform4f(
-            self.loc_accent,
+            p.loc_accent,
             params.accent[0],
             params.accent[1],
             params.accent[2],
@@ -1053,9 +1148,9 @@ impl BubblePipeline {
         // unit 0 — which is shared by every bubble in the pass.
         gl.ActiveTexture(ffi::TEXTURE1);
         gl.BindTexture(ffi::TEXTURE_2D, params.icon.unwrap_or(0));
-        gl.Uniform1i(self.loc_icon, 1);
+        gl.Uniform1i(p.loc_icon, 1);
         gl.Uniform1f(
-            self.loc_has_icon,
+            p.loc_has_icon,
             if params.icon.is_some() { 1.0 } else { 0.0 },
         );
         gl.ActiveTexture(ffi::TEXTURE0);
@@ -1273,5 +1368,15 @@ mod tests {
         assert!(external.contains("uniform samplerExternalOES u_tex;") && external.contains("uniform vec2 u_size;"));
         assert!(!external.contains("sampler2D") && !external.contains("textureSize"), "{external}");
         assert_eq!(external.matches("u_size").count(), 2, "{external}");
+    }
+
+    /// Likewise those that show a picture all around ([`super::surrounding_external`]), which
+    /// change nothing but the sampler.
+    #[test]
+    fn what_shows_surroundings_has_the_sampler_its_external_shader_changes() {
+        for (frag, name) in [(super::SKY_FRAG, "u_sky"), (super::PROJECTION_FRAG, "u_tex"), (super::BUBBLE_FRAG, "u_sky")] {
+            assert_eq!(frag.matches(&format!("uniform sampler2D {name};")).count(), 1);
+            assert!(!frag.contains(&format!("textureSize({name}")), "asked of an external image, it took radeonsi's compiler down");
+        }
     }
 }

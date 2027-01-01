@@ -1151,7 +1151,7 @@ impl Scene {
             (EyeSide::Left, false) | (EyeSide::Right, true) => SkyEye::Left,
             _ => SkyEye::Right,
         };
-        self.sky_now().1.eye_rect(asked)
+        self.sky_now().2.eye_rect(asked)
     }
 
     /// The texture and description to wrap around the buddy this frame.
@@ -1160,10 +1160,11 @@ impl Scene {
     /// long as it holds it — see `spatiand_xr_v1`. Read through one accessor rather than
     /// branched at each of the three draw sites, because a sky drawn from one source and
     /// sampled with another's projection is a picture that is subtly and inexplicably wrong.
-    fn sky_now(&self) -> (u32, SkySource) {
+    /// (The middle one is whether GL holds the texture only as an external image.)
+    fn sky_now(&self) -> (u32, bool, SkySource) {
         match self.sky_override {
-            Some(over) => (over.texture, over.source),
-            None => (self.sky, self.sky_source),
+            Some(over) => (over.texture, over.external, over.source),
+            None => (self.sky, false, self.sky_source),
         }
     }
 
@@ -1213,6 +1214,7 @@ impl Scene {
             self.projection_pipeline.draw(
                 gl,
                 projection.texture,
+                projection.external,
                 &inv,
                 &to_frame,
                 [fov[0].tan(), fov[1].tan(), fov[3].tan(), fov[2].tan()],
@@ -1220,10 +1222,11 @@ impl Scene {
             );
             return;
         }
-        let (texture, source) = self.sky_now();
+        let (texture, external, source) = self.sky_now();
         self.sky_pipeline.draw(
             gl,
             texture,
+            external,
             &inv,
             self.eye_rect(eye.side),
             source.yaw_offset_radians(),
@@ -3902,10 +3905,11 @@ impl Scene {
             return;
         }
 
-        let (sky, source) = self.sky_now();
+        let (sky, external, source) = self.sky_now();
         self.bubbles.begin(
             gl,
             sky,
+            external,
             self.eye_rect(eye.side),
             source.yaw_offset_radians(),
             source.projection == SkyProjection::Equirect180,
@@ -5774,6 +5778,8 @@ fn let_go_of_pictures(renderer: &mut smithay::backend::renderer::gles::GlesRende
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProjectionOverride {
     pub texture: u32,
+    /// As a window's ([`WindowQuad::external`]).
+    pub external: bool,
     /// Each eye's part of the buffer as `(u0, v0, u1, v1)`, left first.
     pub rects: [(f32, f32, f32, f32); 2],
     /// Each eye's field of view as `XrFovf`: angleLeft, angleRight, angleUp, angleDown.
@@ -5827,17 +5833,22 @@ pub fn projection_surface(
         let texture = crate::android::remote_video::substitute(renderer, &surface, texture);
         #[cfg(target_os = "macos")]
         let texture = crate::mac::remote_video::substitute(renderer, &surface, texture);
+        // A picture the GPU only samples, as the room's own external image: as a window's is.
+        let (texture, external) = client_picture(renderer, &surface, texture);
         // Client textures arrive with GL's default sampler, which is incomplete without
         // mipmaps and samples as black; see `sky_surface`. Clamped rather than wrapped: an eye
-        // view has edges, and wrapping would bleed one eye's picture into the other's.
-        let _ = renderer.with_context(|gl| unsafe {
-            gl.BindTexture(ffi::TEXTURE_2D, texture);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
-            gl.BindTexture(ffi::TEXTURE_2D, 0);
-        });
+        // view has edges, and wrapping would bleed one eye's picture into the other's. (An
+        // external image has its sampler from `client_picture`, and is clamped always.)
+        if !(external && crate::gl::draws_external()) {
+            let _ = renderer.with_context(|gl| unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, texture);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            });
+        }
         // `eye_rect_within` speaks (u0, u1, v0, v1); the pipeline speaks (u0, v0, u1, v1).
         let rect = |left: bool| {
             let r = xr.eye_rect_within(crop, left);
@@ -5845,6 +5856,7 @@ pub fn projection_surface(
         };
         return Some(ProjectionOverride {
             texture,
+            external,
             rects: [rect(true), rect(false)],
             fov,
             frame: xr.frame_orientation.map(spatiand_render::openxr::from_openxr),
@@ -5919,6 +5931,8 @@ fn small_picture(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkyOverride {
     pub texture: u32,
+    /// As a window's ([`WindowQuad::external`]).
+    pub external: bool,
     pub source: SkySource,
     /// The client's halves are the other way round.
     pub swapped: bool,
@@ -5970,6 +5984,9 @@ pub fn sky_surface(
         let texture = crate::android::remote_video::substitute(renderer, &surface, texture);
         #[cfg(target_os = "macos")]
         let texture = crate::mac::remote_video::substitute(renderer, &surface, texture);
+        // A picture the GPU only samples -- a film straight from a hardware decoder -- as the
+        // room's own external image: as a window's is.
+        let (texture, external) = client_picture(renderer, &surface, texture);
         // Client textures arrive with GL's *default* sampler state, which is
         // NEAREST_MIPMAP_LINEAR. A texture with no mipmaps and a mipmap filter is incomplete,
         // and an incomplete texture samples as opaque black -- so the room goes black while
@@ -5978,22 +5995,27 @@ pub fn sky_surface(
         // filters already on it.
         //
         // Wrapping horizontally rather than clamping, because a 360 panorama's left edge is
-        // its right edge, and clamping there smears the last column across the seam.
-        let _ = renderer.with_context(|gl| unsafe {
-            gl.BindTexture(ffi::TEXTURE_2D, texture);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
-            gl.TexParameteri(
-                ffi::TEXTURE_2D,
-                ffi::TEXTURE_WRAP_T,
-                ffi::CLAMP_TO_EDGE as i32,
-            );
-            gl.BindTexture(ffi::TEXTURE_2D, 0);
-        });
+        // its right edge, and clamping there smears the last column across the seam. (GL clamps an
+        // external image always, which has its sampler from `client_picture`: half a pixel of the
+        // panorama either side of the line straight behind, and no more.)
+        if !(external && crate::gl::draws_external()) {
+            let _ = renderer.with_context(|gl| unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, texture);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
+                gl.TexParameteri(
+                    ffi::TEXTURE_2D,
+                    ffi::TEXTURE_WRAP_T,
+                    ffi::CLAMP_TO_EDGE as i32,
+                );
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            });
+        }
 
         return Some(SkyOverride {
             texture,
+            external,
             source: SkySource {
                 projection,
                 stereo: match xr.layout {

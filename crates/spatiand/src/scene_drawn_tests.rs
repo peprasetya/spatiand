@@ -6,13 +6,18 @@
 
 use super::*;
 use crate::pointer::drawn_and_pressed::{popup, windows};
-use crate::state::away_tests::{room, shown_window, turn, Client};
+use crate::state::away_tests::{room, shown_window, turn, Client, Seen};
 use crate::state::client_tests::menu;
 use crate::window::Placement;
 use glam::{DQuat, DVec3};
 use smithay::backend::renderer::gles::GlesRenderer;
+use spatiand_proto::client::spatiand_xr_surface_v1::{EyeLayout, Layer};
+use spatiand_proto::client::spatiand_xr_v1;
 use spatiand_render::StereoConfig;
-use wayland_client::protocol::wl_shm;
+use std::os::fd::AsFd;
+use wayland_client::protocol::{wl_shm, wl_surface};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 
 const EYE: (u32, u32) = (1920, 1080);
 
@@ -30,13 +35,16 @@ impl Picture {
 struct Studio {
     renderer: GlesRenderer,
     scene: Scene,
+    text: TextRenderer,
     into: (crate::gl::Framebuffer, u32),
+    /// Draw the launcher over the view, settled and with a few applications in it.
+    launcher: bool,
 }
 
 impl Studio {
     /// With surroundings of one colour.
     fn new(sky: [u8; 3]) -> Option<Studio> {
-        let (mut renderer, mut scene, _) = super::gpu_tests::scene()?;
+        let (mut renderer, mut scene, text) = super::gpu_tests::scene()?;
         let mut blank = spatiand_render::Sky::blank();
         blank.rgba.chunks_exact_mut(4).for_each(|p| p[..3].copy_from_slice(&sky));
         let into = renderer
@@ -46,7 +54,7 @@ impl Studio {
                 (crate::gl::Framebuffer::over(gl, picture).expect("a framebuffer"), picture)
             })
             .expect("the GL context");
-        Some(Studio { renderer, scene, into })
+        Some(Studio { renderer, scene, text, into, launcher: false })
     }
 
     /// A picture of a client's, `rgba` of each of its pixels.
@@ -58,6 +66,16 @@ impl Studio {
     /// What the left eye of a head turned to `head` sees, as the room draws it on Linux. Kept as
     /// `name`.png where pictures are asked for.
     fn view(&mut self, name: &str, head: DQuat, windows: &[WindowQuad]) -> Picture {
+        let fov = (StereoConfig::default().h_fov_deg, StereoConfig::default().v_fov_deg());
+        let shell = self.launcher.then(|| {
+            let app = |name: &str| spatiand_shell::AppEntry { name: name.into(), exec: name.into(), icon: None, categories: vec![], working_dir: None };
+            let mut shell = Shell::new(["Files", "Notes", "Films"].map(app).into(), spatiand_shell::DesktopPanels::ALL, true);
+            shell.handle(spatiand_shell::Intent::ToggleLauncher);
+            self.scene.anchor_menu(Mode::Launcher, head);
+            self.scene.sync_apps(&mut self.renderer, &mut self.text, &shell, false, 48.0).expect("its labels");
+            self.scene.finish_arrival();
+            shell
+        });
         let (scene, into) = (&self.scene, &self.into);
         let (pixels, error) = self
             .renderer
@@ -68,6 +86,9 @@ impl Studio {
                 eye.projection = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * eye.projection;
                 scene.draw_sky(gl, &eye);
                 scene.draw_windows(gl, &eye, windows);
+                if let Some(shell) = &shell {
+                    scene.draw_menu(gl, &eye, shell, fov);
+                }
                 let mut pixels = vec![0u8; (EYE.0 * EYE.1 * 4) as usize];
                 gl.ReadPixels(0, 0, EYE.0 as i32, EYE.1 as i32, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
                 gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
@@ -104,7 +125,7 @@ fn a_see_through_part_of_a_window_has_no_line_where_its_strips_meet() {
     for step in 0..12 {
         // The same window a little further round each time: the seams fall elsewhere among the
         // pixels, as they do all the time under a moving head.
-        let placement = Placement { yaw: 0.0007 * step as f64, radius: 1.3, width: 0.8, ..Placement::default() };
+        let placement = Placement { yaw: 0.0007 * step as f64, radius: 1.3, width: 0.62, ..Placement::default() };
         let mut all = windows(&mut room, &mut clients, &[(placement, size)]);
         (all[0].texture, all[0].focused, all[0].fade) = (white, true, 0.6);
         let mut menu = popup(&all[0], (100, 500), (1400, 200));
@@ -206,5 +227,129 @@ fn a_menu_opened_beside_another_is_over_it_and_has_the_press_there() {
         let pressed = &all[0].popups[aim.popup.expect("a menu is there").1];
         let drawn_there = all[0].popups.iter().rfind(|p| (p.offset.0 as f64..(p.offset.0 + 300) as f64).contains(&x) && (p.offset.1 as f64..(p.offset.1 + 200) as f64).contains(&y)).unwrap();
         assert!(pressed.surface == drawn_there.surface, "{what}, as pressed");
+    }
+}
+
+wayland_client::delegate_noop!(Seen: ignore zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1);
+wayland_client::delegate_noop!(Seen: ignore zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1);
+wayland_client::delegate_noop!(Seen: wp_viewporter::WpViewporter);
+wayland_client::delegate_noop!(Seen: wp_viewport::WpViewport);
+
+/// A client whose one surface is all that is around the buddy, in the layer and with the eyes it
+/// says; its picture is given by each test.
+struct Surroundings {
+    room: crate::state::away_tests::Room,
+    client: Client,
+    surface: wl_surface::WlSurface,
+    _kept: Box<dyn std::any::Any>,
+}
+
+impl Surroundings {
+    fn new(studio: &Studio, layer: Layer, eyes: EyeLayout) -> Surroundings {
+        let mut room = room();
+        crate::dmabuf::advertise(&mut room.state, &studio.renderer);
+        let mut client = Client::new(&mut room);
+        let (surface, xdg, toplevel, _) = shown_window(&mut room, &mut client, 6);
+        let xr: spatiand_xr_v1::SpatiandXrV1 = client.bind("spatiand_xr_v1", 13);
+        let own = xr.get_xr_surface(&surface, &client.queue.handle(), ());
+        own.set_eye_layout(eyes);
+        own.set_layer(layer);
+        Surroundings { room, client, surface, _kept: Box::new((xdg, toplevel, xr, own)) }
+    }
+
+    /// `picture`, `size` large, in shared memory: what the room has always shown as it is.
+    fn in_memory(&mut self, size: (u32, u32), picture: impl Fn(u32, u32) -> [u8; 3]) {
+        let pixels: Vec<u8> = (0..size.0 * size.1).flat_map(|i| { let [r, g, b] = picture(i % size.0, i / size.0); [b, g, r, 255] }).collect();
+        self.client.draw_these(&self.surface, (size.0 as i32, size.1 as i32), &pixels, wl_shm::Format::Xrgb8888);
+        turn(&mut self.room, &mut self.client);
+    }
+
+    /// The same as a hardware decoder hands over a film: NV12, in the GPU's memory.
+    fn decoded(&mut self, studio: &mut Studio, size: (u32, u32), picture: impl Fn(u32, u32) -> [u8; 3]) {
+        use smithay::reexports::gbm;
+        let (w, h) = size;
+        // BT.601, narrow range: what EGL takes it to be when nothing is said.
+        let yuv = |[r, g, b]: [u8; 3]| {
+            let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+            [16.0 + 65.481 * r + 128.553 * g + 24.966 * b, 128.0 - 37.797 * r - 74.203 * g + 112.0 * b, 128.0 + 112.0 * r - 93.786 * g - 18.214 * b].map(|v| v.round() as u8)
+        };
+        let node = std::fs::OpenOptions::new().read(true).write(true).open("/dev/dri/renderD128").expect("the GPU");
+        let device = gbm::Device::new(node).expect("its memory");
+        let mut bo = device.create_buffer_object::<()>(w, h * 3 / 2, gbm::Format::R8, gbm::BufferObjectFlags::LINEAR).expect("a buffer");
+        let stride = bo.stride();
+        bo.map_mut(0, 0, w, h * 3 / 2, |map| {
+            let at = map.stride() as usize;
+            let bytes = map.buffer_mut();
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                let [luma, u, v] = yuv(picture(x, y));
+                bytes[y as usize * at + x as usize] = luma;
+                if x % 2 == 0 && y % 2 == 0 {
+                    let i = (h + y / 2) as usize * at + x as usize;
+                    (bytes[i], bytes[i + 1]) = (u, v);
+                }
+            }
+        })
+        .expect("the buffer is written");
+        let fd = bo.fd().expect("its descriptor");
+        let qh = self.client.queue.handle();
+        let dmabuf: zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1 = self.client.bind("zwp_linux_dmabuf_v1", 3);
+        let params = dmabuf.create_params(&qh, ());
+        params.add(fd.as_fd(), 0, 0, stride, 0, 0);
+        params.add(fd.as_fd(), 1, stride * h, stride, 0, 0);
+        let buffer = params.create_immed(w as i32, h as i32, gbm::Format::Nv12 as u32, zwp_linux_buffer_params_v1::Flags::empty(), &qh, ());
+        turn(&mut self.room, &mut self.client);
+        crate::dmabuf::settle(&mut self.room.state, &mut studio.renderer);
+        self.surface.attach(Some(&buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.surface.commit();
+        turn(&mut self.room, &mut self.client);
+    }
+
+    /// The left eye's view of it, as a room loop hands it to the scene; with the launcher open
+    /// over it where `bubbles`, whose glass it is seen in.
+    fn view(&self, studio: &mut Studio, name: &str, bubbles: bool) -> Picture {
+        let head = DQuat::from_rotation_z(0.2);
+        let over = sky_surface(&mut studio.renderer, &self.room.state);
+        studio.scene.set_sky_override(over);
+        let projection = projection_surface(&mut studio.renderer, &self.room.state, crate::pose::eye_fovs(&StereoConfig::default()));
+        studio.scene.set_projection(projection);
+        assert!(over.is_some() || projection.is_some(), "{name}: the application is not the room");
+        studio.launcher = bubbles;
+        let picture = studio.view(name, head, &[]);
+        studio.launcher = false;
+        picture
+    }
+}
+
+/// Of two views of one picture, how many pixels are not alike. (A picture of half the colour's
+/// resolution differs by a little everywhere, and along an edge between two colours by more.)
+fn unlike(a: &Picture, b: &Picture) -> usize {
+    a.0.chunks_exact(4).zip(b.0.chunks_exact(4)).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12)).count()
+}
+
+/// A panorama, or two eyes' views: no two parts of it alike, so that any other place, size or
+/// colour of it shows.
+fn patches(x: u32, y: u32) -> [u8; 3] {
+    let n = (x / 128 + 16 * (y / 128)) * 77;
+    [40 + (n % 7 * 30) as u8, 40 + (n / 7 % 7 * 30) as u8, 40 + (n / 49 % 7 * 30) as u8]
+}
+
+#[test]
+fn a_film_or_an_application_all_around_that_only_the_gpu_may_read_is_shown_as_it_is() {
+    let Some(mut studio) = Studio::new([0, 0, 0]) else { return };
+    let size = (2048, 1024);
+    for (name, layer, eyes, bubbles) in [
+        ("film-360", Layer::Equirect360, EyeLayout::Mono, false),
+        ("film-180-two-eyes", Layer::Equirect180, EyeLayout::SideBySide, false),
+        ("film-360-in-the-bubbles", Layer::Equirect360, EyeLayout::Mono, true),
+        ("eye-views", Layer::Projection, EyeLayout::SideBySide, false),
+    ] {
+        let mut around = Surroundings::new(&studio, layer, eyes);
+        around.in_memory(size, patches);
+        let plain = around.view(&mut studio, &format!("{name}-in-memory"), bubbles);
+        around.decoded(&mut studio, size, patches);
+        let decoded = around.view(&mut studio, &format!("{name}-decoded"), bubbles);
+        let wrong = unlike(&plain, &decoded);
+        assert!(wrong < 2_000_000 / 20, "{name}: {wrong} of {} pixels are not the picture's", EYE.0 * EYE.1);
     }
 }
