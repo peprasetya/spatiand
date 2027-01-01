@@ -110,10 +110,11 @@ impl Source for Local {
     }
 
     fn play(&self, item: &Item) -> Result<Play, String> {
-        // A remote's film: by the storage service's address of it, asked for now.
+        // A remote's film: by the storage service's address of it, asked for now -- of the service
+        // that is there now, started anew if the one found before has ended.
         if item.path.is_none() {
             if let Some((remote, inside)) = remote_place(&item.key) {
-                return Ok(Play { url: self.storage()?.url(&remote, &inside), options: Vec::new(), path: None });
+                return Ok(Play { url: self.storage()?.standing().url(&remote, &inside), options: Vec::new(), path: None });
             }
         }
         let path = Local::path_of(item);

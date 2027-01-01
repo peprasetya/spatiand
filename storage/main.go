@@ -218,6 +218,45 @@ func adopt(path, legacy string) {
 	}
 }
 
+// turn is this service's turn to start, held until the function it returns is called: a lock beside
+// the file that says where the service is, let go of by the system if the program ends. Two started
+// at the same moment each found no other, and both stayed: one of them on a port of its own, named
+// nowhere once the other had written the file. Not the applications' lock, which the one that starts
+// a service holds until the service answers (crates/spatiand-storage). Waited for no longer than
+// another's start can take; without it the service starts all the same.
+func turn(file string, wait time.Duration) func() {
+	lock, err := os.OpenFile(strings.TrimSuffix(file, ".json")+".starting", os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		log.Printf("the lock for starting: %v", err)
+		return func() {}
+	}
+	held := make(chan error, 1)
+	go func() {
+		for {
+			err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+			if err != syscall.EINTR {
+				held <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-held:
+		if err != nil {
+			log.Printf("the lock for starting: %v", err)
+		}
+		return func() { lock.Close() }
+	case <-time.After(wait):
+		log.Print("another start of this service has not ended: starting all the same")
+		// Closed once it is had: a file is not closed under the call that waits on it.
+		go func() {
+			<-held
+			lock.Close()
+		}()
+		return func() {}
+	}
+}
+
 // alreadyRunning says whether the service named in the runtime file answers.
 func alreadyRunning(file string) bool {
 	raw, err := readOwn(file, os.Geteuid())
@@ -631,6 +670,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("nowhere to say where this service is: %v", err)
 	}
+	started := turn(file, 10*time.Second)
 	if alreadyRunning(file) {
 		fmt.Println("spatiand-storage is already running")
 		return
@@ -673,6 +713,8 @@ func main() {
 	if err := os.WriteFile(file+".new", encoded, 0o600); err == nil {
 		os.Rename(file+".new", file)
 	}
+	// Whoever waited for its turn finds this one: it is listened for already.
+	started()
 	defer os.Remove(file)
 	log.Printf("spatiand-storage on 127.0.0.1:%d, remotes in %s", port, configPath())
 	s := &service{token: token, vfses: vfses{byRemote: map[string]*vfs.VFS{}}, locks: webdav.NewMemLS()}

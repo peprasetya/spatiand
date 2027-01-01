@@ -317,7 +317,20 @@ impl Storage {
     }
 
     fn ping(&self) -> bool {
-        within(agent().get(&format!("{}/ping", self.base())).header("Authorization", &self.auth()), Duration::from_millis(800)).call().is_ok()
+        self.pinged().is_ok()
+    }
+
+    fn pinged(&self) -> Result<(), ureq::Error> {
+        within(agent().get(&format!("{}/ping", self.base())).header("Authorization", &self.auth()), Duration::from_millis(800)).call().map(|_| ())
+    }
+
+    /// The service as it is now: this one, or the one started anew if there is nobody any more where
+    /// this was ([`Storage::asked`]). For an address ([`Storage::url`]) that somebody else is to open
+    /// -- FFmpeg, a player -- and that an application makes from what it was told long before: the
+    /// address of a service that had ended was given out as it was, and did not open. May wait for
+    /// the service's start, so not for the thread a window is drawn on.
+    pub fn standing(&self) -> Storage {
+        self.asked(|service| service.pinged().map(|()| service.clone())).unwrap_or_else(|_| self.clone())
     }
 
     /// The service, started if it is not running. Errs only when it cannot be started.
@@ -632,8 +645,16 @@ impl Storage {
 
     /// Copy the user's own rclone remotes in. Returns their names.
     pub fn import(&self) -> Result<Vec<String>, String> {
+        self.import_within(Duration::from_secs(60))
+    }
+
+    /// The same, waiting no longer than `timeout` for the service: as long as any call of its is
+    /// given ([`Storage::rc`]), where it was waited for without an end.
+    fn import_within(&self, timeout: Duration) -> Result<Vec<String>, String> {
         // POSTed as JSON, as every control call is: the service takes nothing else for them.
-        let response = agent().post(&format!("{}/import", self.base())).header("Authorization", &self.auth()).send_json(json!({})).map_err(|e| words(&e))?;
+        let response = self
+            .asked(|service| within(agent().post(&format!("{}/import", service.base())).header("Authorization", &service.auth()), timeout).send_json(json!({})))
+            .map_err(|e| words(&e))?;
         let answer: Value = json_of(response).map_err(|e| words(&e))?;
         Ok(answer.get("copied").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default())
     }
@@ -977,6 +998,22 @@ mod tests {
         assert!(nobody.import().unwrap_err().contains("Connection refused"));
     }
 
+    /// A service that takes the call and never answers is not waited for without an end.
+    #[test]
+    fn an_import_that_is_not_answered_is_given_up() {
+        let (storage, seen) = serve(|request| {
+            if request.starts_with("POST /import") {
+                std::thread::sleep(Duration::from_secs(20));
+            }
+            reply("200 OK", b"{}")
+        });
+        let started = Instant::now();
+        let said = storage.import_within(Duration::from_millis(400)).unwrap_err();
+        assert!(said.starts_with("no answer in time"), "{said}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(seen.lock().unwrap().len(), 1, "and not asked twice");
+    }
+
     /// A file written to a remote is put there whole, under its own name; whether a name is
     /// taken is asked of rclone; and a file is given another's name by rclone's move.
     #[test]
@@ -1270,6 +1307,20 @@ server.serve_forever()
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(storage.remotes().map(|r| r.len()), Ok(1), "the service gone, for as long as the application runs");
         assert_eq!(started().len(), 3);
+        // An address made for a player is the one that runs now -- and where none does, of one
+        // started for it -- not of the service this application was told of first.
+        let port = |url: &str| url.split(['@', '/']).nth(3).unwrap().to_string();
+        let now = storage.standing();
+        assert!(now.ping() && now.port != storage.port);
+        assert_eq!(port(&now.url("Drive", "a.mkv")), format!("127.0.0.1:{}", now.port));
+        assert_eq!((now.standing().port, started().len()), (now.port, 3), "one that runs is the one");
+        unsafe { libc::kill(*started().last().unwrap(), libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(now.standing().ping());
+        assert_eq!(started().len(), 4);
+        // One told of by a test, not found: never looked for anywhere else.
+        let given = Storage { found: false, ..storage.clone() };
+        assert_eq!(given.standing().port, storage.port);
         drop(_ended);
         std::fs::remove_dir_all(&dir).ok();
     }

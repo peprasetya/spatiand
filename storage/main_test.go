@@ -194,3 +194,43 @@ func TestANamedControlCallIsCalledOff(t *testing.T) {
 		t.Error("an ended call is still kept")
 	}
 }
+
+// Of services started at the same moment one goes at a time: each has its turn when the one before
+// has said where it is, or has ended; and one that never does is waited for only so long.
+func TestStartsTakeTurns(t *testing.T) {
+	file := filepath.Join(t.TempDir(), placeFile)
+	first := turn(file, time.Second)
+	next := make(chan time.Time, 1)
+	go func() {
+		done := turn(file, 20*time.Second)
+		next <- time.Now()
+		done()
+	}()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-next:
+		t.Fatal("the second did not wait for the first")
+	default:
+	}
+	over := time.Now()
+	first()
+	select {
+	case at := <-next:
+		if at.Before(over) {
+			t.Error("the second went before the first was over")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second never had its turn")
+	}
+	// One that hangs.
+	hangs := turn(file, time.Second)
+	asked := time.Now()
+	turn(file, 300*time.Millisecond)()
+	if took := time.Since(asked); took < 250*time.Millisecond || took > 5*time.Second {
+		t.Errorf("waited %v for a start that hangs", took)
+	}
+	hangs()
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Error("the file that says where the service is was made")
+	}
+}
