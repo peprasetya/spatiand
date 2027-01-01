@@ -1,0 +1,128 @@
+//! **What the room draws, read back**: windows of made-up clients, drawn by the scene's own drawing
+//! into a picture the size of one eye of the glasses, and its pixels looked at. With no GPU here
+//! (GitHub's runner has no render node) nothing is drawn, and each test says so.
+//!
+//! `SPATIAND_TEST_PICTURES=<folder>` writes each picture there as a PNG, to be looked at.
+
+use super::*;
+use crate::pointer::drawn_and_pressed::{popup, windows};
+use crate::state::away_tests::room;
+use crate::window::Placement;
+use glam::{DQuat, DVec3};
+use smithay::backend::renderer::gles::GlesRenderer;
+use spatiand_render::StereoConfig;
+
+const EYE: (u32, u32) = (1920, 1080);
+
+/// One eye's view, its top row first.
+struct Picture(Vec<u8>);
+
+impl Picture {
+    fn at(&self, x: usize, y: usize) -> [i32; 3] {
+        let i = (y * EYE.0 as usize + x) * 4;
+        [self.0[i] as i32, self.0[i + 1] as i32, self.0[i + 2] as i32]
+    }
+}
+
+/// A place to draw in: the renderer, the scene, and the picture it draws into.
+struct Studio {
+    renderer: GlesRenderer,
+    scene: Scene,
+    into: (crate::gl::Framebuffer, u32),
+}
+
+impl Studio {
+    /// With surroundings of one colour.
+    fn new(sky: [u8; 3]) -> Option<Studio> {
+        let (mut renderer, mut scene, _) = super::gpu_tests::scene()?;
+        let mut blank = spatiand_render::Sky::blank();
+        blank.rgba.chunks_exact_mut(4).for_each(|p| p[..3].copy_from_slice(&sky));
+        let into = renderer
+            .with_context(|gl| unsafe {
+                scene.set_sky(gl, &blank);
+                let picture = upload_raw(gl, EYE.0, EYE.1, &vec![0u8; (EYE.0 * EYE.1 * 4) as usize], false);
+                (crate::gl::Framebuffer::over(gl, picture).expect("a framebuffer"), picture)
+            })
+            .expect("the GL context");
+        Some(Studio { renderer, scene, into })
+    }
+
+    /// A picture of a client's, `rgba` of each of its pixels.
+    fn texture(&mut self, (w, h): (u32, u32), rgba: impl Fn(u32, u32) -> [u8; 4]) -> u32 {
+        let pixels: Vec<u8> = (0..w * h).flat_map(|i| rgba(i % w, i / w)).collect();
+        self.renderer.with_context(|gl| unsafe { upload_raw(gl, w, h, &pixels, false) }).expect("the GL context")
+    }
+
+    /// What the left eye of a head turned to `head` sees, as the room draws it on Linux. Kept as
+    /// `name`.png where pictures are asked for.
+    fn view(&mut self, name: &str, head: DQuat, windows: &[WindowQuad]) -> Picture {
+        let (scene, into) = (&self.scene, &self.into);
+        let (pixels, error) = self
+            .renderer
+            .with_context(|gl| unsafe {
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, into.0.id());
+                gl.Viewport(0, 0, EYE.0 as i32, EYE.1 as i32);
+                let mut eye = spatiand_render::eye_for(EyeSide::Left, head, DVec3::ZERO, &StereoConfig::default());
+                eye.projection = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * eye.projection;
+                scene.draw_sky(gl, &eye);
+                scene.draw_windows(gl, &eye, windows);
+                let mut pixels = vec![0u8; (EYE.0 * EYE.1 * 4) as usize];
+                gl.ReadPixels(0, 0, EYE.0 as i32, EYE.1 as i32, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+                (pixels, gl.GetError())
+            })
+            .expect("the GL context");
+        if let Some(folder) = std::env::var_os("SPATIAND_TEST_PICTURES") {
+            let opaque: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+            image::save_buffer(std::path::Path::new(&folder).join(format!("{name}.png")), &opaque, EYE.0, EYE.1, image::ColorType::Rgba8).expect("the picture is kept");
+        }
+        assert_eq!(error, 0, "GL refused something of {name}");
+        Picture(pixels)
+    }
+}
+
+/// Where the left eye of a head turned to `head` sees a point of the room, in pixels.
+fn seen(head: DQuat, point: DVec3) -> (f64, f64) {
+    let eye = spatiand_render::eye_for(EyeSide::Left, head, DVec3::ZERO, &StereoConfig::default());
+    let clip = eye.view_projection() * point.as_vec3().extend(1.0);
+    assert!(clip.w > 0.0, "behind the eye");
+    ((clip.x / clip.w * 0.5 + 0.5) as f64 * EYE.0 as f64, (0.5 - clip.y / clip.w * 0.5) as f64 * EYE.1 as f64)
+}
+
+#[test]
+fn a_see_through_part_of_a_window_has_no_line_where_its_strips_meet() {
+    let Some(mut studio) = Studio::new([210, 210, 210]) else { return };
+    let (mut room, mut clients) = (room(), Vec::new());
+    // (Looking a little down, as the eyes are above the room's middle: the whole window is in view.)
+    let head = DQuat::from_rotation_y(0.06);
+    let size = (1600, 900);
+    let white = studio.texture((4, 4), |_, _| [40, 90, 160, 255]);
+    let shade = studio.texture((4, 4), |_, _| [0, 0, 0, 128]);
+    let mut lines = Vec::new();
+    for step in 0..12 {
+        // The same window a little further round each time: the seams fall elsewhere among the
+        // pixels, as they do all the time under a moving head.
+        let placement = Placement { yaw: 0.0007 * step as f64, radius: 1.3, width: 0.8, ..Placement::default() };
+        let mut all = windows(&mut room, &mut clients, &[(placement, size)]);
+        (all[0].texture, all[0].focused, all[0].fade) = (white, true, 0.6);
+        let mut menu = popup(&all[0], (100, 500), (1400, 200));
+        (menu.texture, menu.opaque) = (shade, false);
+        all[0].popups.push(menu);
+        let picture = studio.view(&format!("seams-{step}"), head, &all);
+        let frame = crate::pointer::Frame::of(size, &placement);
+        let content = |y: f64| (frame.bar + frame.border + y) / frame.height();
+        for (what, v) in [("the glass under the picture", 1.0 - frame.border * 0.5 / frame.height()), ("the picture, fading", content(0.3)), ("the menu's shade", content(0.66))] {
+            let place = |u: f64| seen(head, crate::pointer::frame_point(size, &placement, u, v));
+            let (from, to) = (place(0.15), place(0.85));
+            for x in from.0 as usize..to.0 as usize {
+                let u = 0.15 + 0.7 * (x as f64 + 0.5 - from.0) / (to.0 - from.0);
+                let y = place(u).1 as usize;
+                let (left, here, right) = (picture.at(x - 1, y), picture.at(x, y), picture.at(x + 1, y));
+                if (0..3).any(|c| (here[c] - left[c]).abs() > 1 && (here[c] - right[c]).abs() > 1) {
+                    lines.push((what, step, x, here, left));
+                }
+            }
+        }
+    }
+    assert!(lines.is_empty(), "{} pixels stand out along a row that is of one colour, as {:?}", lines.len(), &lines[..lines.len().min(6)]);
+}

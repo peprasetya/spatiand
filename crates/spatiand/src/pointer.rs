@@ -2961,7 +2961,7 @@ mod tests {
 /// **What a ray is on is what is drawn there**: the same windows in the same order for the drawing
 /// (`Scene::draw_windows`) and for the pointer ([`aim`]).
 #[cfg(test)]
-mod drawn_and_pressed {
+pub(crate) mod drawn_and_pressed {
     use super::*;
     use crate::scene::PopupQuad;
     use crate::state::away_tests::{room, shown_window, Client, Room as TestRoom};
@@ -2969,7 +2969,7 @@ mod drawn_and_pressed {
 
     /// Windows of made-up clients, as the scene collects them: each at `placement`, with nothing
     /// open. In the order the room has them, the last raised last.
-    pub(super) fn windows(room: &mut TestRoom, clients: &mut Vec<Client>, placements: &[(Placement, (u32, u32))]) -> Vec<WindowQuad> {
+    pub(crate) fn windows(room: &mut TestRoom, clients: &mut Vec<Client>, placements: &[(Placement, (u32, u32))]) -> Vec<WindowQuad> {
         use smithay::wayland::seat::WaylandFocus;
         placements
             .iter()
@@ -2990,7 +2990,7 @@ mod drawn_and_pressed {
             .collect()
     }
 
-    pub(super) fn popup(of: &WindowQuad, offset: (i32, i32), pixels: (u32, u32)) -> PopupQuad {
+    pub(crate) fn popup(of: &WindowQuad, offset: (i32, i32), pixels: (u32, u32)) -> PopupQuad {
         PopupQuad {
             surface: of.surface.clone(), texture: 0, external: false, offset, pixels, crop: [0.0, 1.0, 0.0, 1.0],
             opaque: true, input: None, within: (0, 0),

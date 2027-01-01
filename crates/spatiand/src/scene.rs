@@ -229,8 +229,9 @@ fn cut(rect: [f32; 4], from: f32, to: f32) -> [f32; 4] {
     [rect[0] + width * from, rect[0] + width * to, rect[2], rect[3]]
 }
 
-/// One strip of a bent piece: where it goes, which part of the piece's picture it shows, and
-/// whether its left and right edges are joins with the strips beside it.
+/// One strip of a bent piece: where its edges go (`QuadPipeline::strip`), which part of the
+/// piece's picture it shows, and whether its left and right edges are joins with the strips beside
+/// it.
 struct Cut {
     model: Mat4,
     from: f32,
@@ -2765,42 +2766,44 @@ impl Scene {
             // A window pinned to the glass is flat, which is a cylinder of such a radius that a
             // window's width is nothing on it: one strip, no sag.
             let radius = window.placement.bend_radius().unwrap_or(FLAT_RADIUS_M);
-            let bent = |y: f32, z: f32, lift: f32| -> (Vec3, Quat) {
+            let bent = |y: f32, z: f32| -> (Vec3, Quat) {
                 let (local, angle) = crate::window::on_cylinder(radius, y as f64, z as f64);
                 let turned = orientation * Quat::from_rotation_z(angle as f32);
-                (
-                    centre + orientation * local.as_vec3() + turned * Vec3::X * lift,
-                    turned,
-                )
+                (centre + orientation * local.as_vec3(), turned)
             };
             // A flat piece that is small enough to stay flat: a button, an icon.
             let piece = |y: f32, z: f32, w: f32, h: f32| -> Mat4 {
-                let (at, turned) = bent(y, z, 0.0);
+                let (at, turned) = bent(y, z);
                 self.panel_model(at, turned, w, h)
             };
-            // A piece too wide to stay flat, as the strips it is drawn in: each strip's model,
-            // and the part of the piece's width it covers.
+            // A piece too wide to stay flat, as the strips it is drawn in: where each strip's
+            // edges go, and the part of the piece's width it covers.
             //
-            // A lifted piece -- a menu -- is moved `lift` out along each strip's own normal, which
-            // lays it on a cylinder `lift` wider than the window's: each strip's chord is made as
-            // much longer, or neighbouring strips no longer meet. They fell short by `lift` times
-            // the step, which at a third menu's 3 mm is more than the strips' overlap: the page
-            // behind showed through the seams as single white pixels in a dark menu, more or
-            // fewer as the head moved (the owner's report, 2026-12-25).
+            // **Each edge is worked out once, for the two strips it joins.** Each strip used to
+            // have a matrix of its own, which put the shared edge in two places a rounding apart,
+            // and reached a hair over its neighbour so that no gap could open there: a pixel in
+            // that hair was drawn twice, which on glass is a faint line from the window's top to
+            // its foot -- one or two in any view of it, coming and going as the head moved.
+            //
+            // A lifted piece -- a menu -- is on a cylinder `lift` wider than the window's, and its
+            // edges with it. (With its strips as long as the window's they fell short of each
+            // other, and the page behind showed through the seams as single white pixels in a dark
+            // menu: the owner's report, 2026-12-25.)
             let across = |y: f32, z: f32, w: f32, h: f32, lift: f32| -> Vec<Cut> {
-                let all = crate::window::strips(radius, y as f64, w as f64);
-                let last = all.len().saturating_sub(1);
-                let wider = ((radius + lift as f64) / radius.max(1e-6)) as f32;
-                all.into_iter()
+                let up = (orientation * (Vec3::Z * h)).extend(0.0);
+                let edges: Vec<(Vec4, f32)> = crate::window::edges(radius, lift as f64, y as f64, w as f64)
+                    .into_iter()
+                    .map(|(x, y, part)| ((centre + orientation * Vec3::new(x as f32, y as f32, z)).extend(1.0), part as f32))
+                    .collect();
+                let last = edges.len() - 2;
+                edges
+                    .windows(2)
                     .enumerate()
-                    .map(|(i, strip)| {
-                        let (at, turned) = bent(strip.y as f32, z, lift);
-                        Cut {
-                            model: self.panel_model(at, turned, strip.chord as f32 * wider, h),
-                            from: strip.from as f32,
-                            to: strip.to as f32,
-                            seams: (i > 0, i < last),
-                        }
+                    .map(|(i, edge)| Cut {
+                        model: Mat4::from_cols(edge[0].0, edge[1].0, up, Vec4::ZERO),
+                        from: edge[0].1,
+                        to: edge[1].1,
+                        seams: (i > 0, i < last),
                     })
                     .collect()
             };
@@ -2828,7 +2831,7 @@ impl Scene {
                 [0.42, 0.47, 0.60, 0.60]
             };
             for cut in across(0.0, chrome_z, width + border * 2.0, chrome_height, 0.0) {
-                self.quads.seams(gl, cut.seams.0, cut.seams.1);
+                self.quads.strip(gl, Some(cut.seams));
                 self.quads.draw(
                     gl,
                     if frame.overlay { self.glass_pinned } else { self.glass },
@@ -2837,7 +2840,7 @@ impl Scene {
                     (cut.from, cut.to),
                 );
             }
-            self.quads.seams(gl, false, false);
+            self.quads.strip(gl, None);
 
             let bar_z = (height + bar_height) * 0.5;
             if let Some(title) = window.title.filter(|_| !frame.overlay) {
@@ -2879,7 +2882,7 @@ impl Scene {
                 };
                 if shown_width > 0.0 {
                     for cut in across(shift, bar_z, shown_width, label_height, 0.0) {
-                        self.quads.seams(gl, cut.seams.0, cut.seams.1);
+                        self.quads.strip(gl, Some(cut.seams));
                         self.quads.draw(
                             gl,
                             title.id,
@@ -2888,7 +2891,7 @@ impl Scene {
                             (cut.from * uv_end, cut.to * uv_end),
                         );
                     }
-                    self.quads.seams(gl, false, false);
+                    self.quads.strip(gl, None);
                 }
             }
 
@@ -3208,7 +3211,7 @@ impl Scene {
             #[cfg(not(target_os = "macos"))]
             let seen_through = window.xr.see_through;
             for strip in across(0.0, 0.0, width, height, 0.0) {
-                self.quads.seams(gl, strip.seams.0, strip.seams.1);
+                self.quads.strip(gl, Some(strip.seams));
                 self.quads.draw_picture(
                     gl,
                     window.texture,
@@ -3219,7 +3222,7 @@ impl Scene {
                     seen_through,
                 );
             }
-            self.quads.seams(gl, false, false);
+            self.quads.strip(gl, None);
 
             if frame.overlay {
                 draw_buttons();
@@ -3262,7 +3265,7 @@ impl Scene {
                 // worse than the transparency costs. Only a buffer with no alpha channel at
                 // all is forced.
                 for strip in strips {
-                    self.quads.seams(gl, strip.seams.0, strip.seams.1);
+                    self.quads.strip(gl, Some(strip.seams));
                     self.quads.draw_picture(
                         gl,
                         popup.texture,
@@ -3273,7 +3276,7 @@ impl Scene {
                         !popup.opaque,
                     );
                 }
-                self.quads.seams(gl, false, false);
+                self.quads.strip(gl, None);
             }
         }
         self.draw_window_menu(gl, eye, windows);
@@ -3450,7 +3453,7 @@ impl Scene {
         // Screenshot or a recording -- at an even size, its edge half a pixel off -- as before.)
         let whole = part == [0.0, 1.0, 0.0, 1.0];
         let drawn = || {
-            self.quads.seams(gl, false, false);
+            self.quads.strip(gl, None);
             self.quads.sampling(gl, window.texture, window.external);
             self.quads.draw_picture(gl, window.texture, window.external, &place(wx, wy, ww, wh), [1.0, 1.0, 1.0, 1.0], window.xr.eye_rect_within(window.crop, true), false);
         };
@@ -6534,6 +6537,11 @@ mod tests {
     }
 }
 
+/// What the scene draws, read back from the GPU pixel by pixel.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "scene_drawn_tests.rs"]
+mod drawn_tests;
+
 /// What the scene keeps on the GPU, asked of a GPU: with none here (GitHub's runner has no render
 /// node), nothing is asked and each test says so.
 #[cfg(all(test, target_os = "linux"))]
@@ -6545,7 +6553,7 @@ mod gpu_tests {
     const FOV: (f64, f64) = (40.0, 23.14);
 
     /// The renderer the snapshot room draws with, and a scene of its own.
-    fn scene() -> Option<(GlesRenderer, Scene, TextRenderer)> {
+    pub(super) fn scene() -> Option<(GlesRenderer, Scene, TextRenderer)> {
         use smithay::backend::egl::{EGLContext, EGLDisplay};
         let made = || -> Option<GlesRenderer> {
             let file = std::fs::OpenOptions::new().read(true).write(true).open("/dev/dri/renderD128").ok()?;

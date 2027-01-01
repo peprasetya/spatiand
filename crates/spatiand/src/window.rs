@@ -112,14 +112,6 @@ impl Placement {
 const STRIP_STEP: f64 = 0.026;
 const MAX_STRIPS: usize = 64;
 
-/// How far each strip reaches over its neighbour, metres.
-///
-/// Strips that meet exactly may not *land* exactly: each has its own transform, so the shared
-/// edge is computed twice from slightly different numbers. This is more than the difference and
-/// a thirtieth of a pixel at two metres, so it cannot show as a doubled edge on glass. (The
-/// larger fault -- both strips fading out over the same pixel -- is the shader's `u_seam`.)
-const STRIP_OVERLAP_M: f64 = 0.00005;
-
 /// A point across a window, put on the cylinder the window is bent round.
 ///
 /// `y` is how far across, along the surface, metres and positive to the left like the world's
@@ -138,45 +130,28 @@ pub fn on_cylinder(radius: f64, y: f64, z: f64) -> (DVec3, f64) {
     )
 }
 
-/// One flat piece of a bent surface.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Strip {
-    /// Where its middle is across the surface, along it, in the same terms as
-    /// [`on_cylinder`]'s `y`.
-    pub y: f64,
-    /// How wide the flat piece is. A little more than the arc it stands for, which is what
-    /// makes the next strip start exactly where this one stops.
-    pub chord: f64,
-    /// The part of the surface's own width this covers, `0..1` running rightwards, which is
-    /// what a texture is cut by.
-    pub from: f64,
-    pub to: f64,
-}
-
-/// A surface `width` metres across, centred `y` across the window, as the strips it is drawn in.
+/// A surface `width` metres across, centred `y` across the window, as the edges of the strips it
+/// is drawn in: one more than there are strips, each `(x, y, part)` -- where it is relative to the
+/// middle of the window, as [`on_cylinder`] has it, and how much of the surface's own width lies
+/// before it, `0..1` running rightwards, which is what a texture is cut by.
 ///
-/// Rightwards first, so the texture runs the way it does on a flat quad. Each strip's chord is
-/// the full tangent length -- `2 r tan(step / 2)` -- so neighbouring strips meet on the line
-/// where their tangents cross rather than leaving a wedge between them or overlapping into one
-/// another, which on translucent glass shows up as a bright seam.
-pub fn strips(radius: f64, y: f64, width: f64) -> Vec<Strip> {
+/// Rightwards first, so the texture runs the way it does on a flat quad. Each strip lies along the
+/// tangent at its middle, and two neighbours meet on the line where their tangents cross, a hair
+/// outside the cylinder -- rather than leaving a wedge between them or reaching over one another,
+/// which on translucent glass shows up as a line down the window. **One edge for the two strips it
+/// joins**, for the same reason: worked out for each, it is in two places a rounding apart.
+///
+/// `lift` is how much wider than the window's the cylinder is: a menu's, a hair off its window.
+pub fn edges(radius: f64, lift: f64, y: f64, width: f64) -> Vec<(f64, f64, f64)> {
     let radius = radius.max(1e-6);
     let span = width / radius;
     let count = ((span / STRIP_STEP).ceil() as usize).clamp(1, MAX_STRIPS);
-    let step = span / count as f64;
-    // Only between strips: a surface one strip wide has nothing to overlap.
-    let overlap = if count > 1 { STRIP_OVERLAP_M } else { 0.0 };
-    let share = overlap * 0.5 / width.max(1e-6);
-    (0..count)
+    let rim = (radius + lift) / (span / count as f64 * 0.5).cos();
+    (0..=count)
         .map(|i| {
-            let from = i as f64 / count as f64;
-            let to = (i + 1) as f64 / count as f64;
-            Strip {
-                y: y + width * (0.5 - (from + to) * 0.5),
-                chord: 2.0 * radius * (step * 0.5).tan() + overlap,
-                from: (from - share).max(0.0),
-                to: (to + share).min(1.0),
-            }
+            let part = i as f64 / count as f64;
+            let angle = (y + width * (0.5 - part)) / radius;
+            (rim * angle.cos() - radius, rim * angle.sin(), part)
         })
         .collect()
 }
@@ -1223,7 +1198,7 @@ mod new_window_tests {
 #[cfg(test)]
 mod tests {
 
-    use super::{on_cylinder, strips};
+    use super::{edges, on_cylinder};
 
     #[test]
     fn a_window_brought_nearer_keeps_the_spot_under_the_pointer() {
@@ -1263,56 +1238,39 @@ mod tests {
     }
 
     #[test]
-    fn strips_cover_the_whole_width_without_gaps_or_overlaps() {
-        let all = strips(2.2, 0.0, 1.1);
-        assert!(all.len() > 4, "{} strips is a polygon, not a curve", all.len());
-        assert_eq!(all.first().unwrap().from, 0.0);
-        assert_eq!(all.last().unwrap().to, 1.0);
-        // Each reaches a hair over the next, never short of it: a gap is a line of the world
-        // showing through the window.
-        for pair in all.windows(2) {
-            assert!(pair[0].to >= pair[1].from, "{pair:?}");
-            assert!(pair[0].to - pair[1].from < 0.01, "{pair:?}");
-        }
+    fn strips_cover_the_whole_width_in_even_steps() {
+        let all = edges(2.2, 0.0, 0.0, 1.1);
+        assert!(all.len() > 5, "{} edges are a polygon, not a curve", all.len());
+        assert_eq!((all[0].2, all[all.len() - 1].2), (0.0, 1.0));
+        let step = 1.0 / (all.len() - 1) as f64;
+        assert!(all.windows(2).all(|pair| (pair[1].2 - pair[0].2 - step).abs() < 1e-12), "{all:?}");
     }
 
     #[test]
     fn strips_run_rightwards_so_a_texture_is_not_mirrored() {
-        // The first strip is the leftmost, which is the *largest* y: +Y is left.
-        let all = strips(2.0, 0.0, 1.0);
-        assert!(all.first().unwrap().y > 0.0 && all.last().unwrap().y < 0.0);
+        // The first edge is the leftmost, which is the *largest* y: +Y is left.
+        let all = edges(2.0, 0.0, 0.0, 1.0);
+        assert!(all.windows(2).all(|pair| pair[0].1 > pair[1].1), "{all:?}");
     }
 
     #[test]
-    fn neighbouring_strips_meet_on_the_line_where_their_tangents_cross() {
-        // The chord of each is the full tangent, so one strip ends exactly where the next
-        // begins: here, by walking out to each strip's near end along its own tangent.
-        let radius = 2.0;
-        let all = strips(radius, 0.0, 1.6);
-        let end = |strip: &super::Strip, sign: f64| {
-            let (at, angle) = on_cylinder(radius, strip.y, 0.0);
-            // The tangent runs along local +Y turned by the angle.
-            let tangent = glam::DVec3::new(-angle.sin(), angle.cos(), 0.0);
-            at + tangent * (sign * strip.chord * 0.5)
-        };
-        for pair in all.windows(2) {
-            // Leftmost first, so this strip's right (-Y) end meets the next one's left (+Y).
-            // Each reaches the overlap past the meeting point, so they pass over one another by
-            // that and no more.
-            let here = end(&pair[0], -1.0);
-            let there = end(&pair[1], 1.0);
-            let gap = (here - there).length();
-            assert!(
-                (gap - super::STRIP_OVERLAP_M).abs() < 1e-6,
-                "{here:?} vs {there:?}: {gap}"
-            );
+    fn each_strip_lies_along_the_cylinder_at_its_middle() {
+        // A tangent there: from one edge to the next, touching the cylinder in the middle -- the
+        // menu's, where it is a menu's -- and nowhere inside it.
+        for (radius, lift, y, width) in [(2.0, 0.0, 0.0, 1.6), (0.5, 0.0, 0.3, 0.9), (1.3, 0.003, -0.4, 0.2)] {
+            for pair in edges(radius, lift, y, width).windows(2) {
+                let middle = (glam::dvec2(pair[0].0, pair[0].1) + glam::dvec2(pair[1].0, pair[1].1)) * 0.5 + glam::dvec2(radius, 0.0);
+                assert!((middle.length() - radius - lift).abs() < 1e-12, "{} from the buddy", middle.length());
+                let along = glam::dvec2(pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+                assert!(along.dot(middle).abs() < 1e-12, "not along the cylinder");
+            }
         }
     }
 
     #[test]
     fn a_wide_window_is_still_a_bounded_number_of_strips() {
-        assert!(strips(0.3, 0.0, 3.0).len() <= 64);
-        assert_eq!(strips(5.0, 0.0, 0.01).len(), 1, "a button stays one piece");
+        assert!(edges(0.3, 0.0, 0.0, 3.0).len() <= 65);
+        assert_eq!(edges(5.0, 0.0, 0.0, 0.01).len(), 2, "a button stays one piece");
     }
 
     /// Recentring, as the backend performs it: whatever should end up in front is chosen, the

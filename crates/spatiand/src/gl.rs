@@ -30,12 +30,22 @@ const PREAMBLE: &str = "#version 300 es\nprecision highp float;\n";
 const QUAD_VERT: &str = r#"
 layout(location = 0) in vec2 a_pos;
 uniform mat4 u_mvp;
+// 1.0 for a strip of a bent window, whose matrix is the places of its edges instead: the middle
+// of its left one, the middle of its right one, and the way up (`QuadPipeline::strip`). A corner
+// is then its edge and half the way up, and nothing of the other edge: the two strips that share
+// an edge put it at the same place to the last bit, and the GPU gives each pixel along it to one
+// of the two -- never to both, never to neither.
+uniform float u_edges;
 out vec2 v_uv;
 void main() {
     // The quad spans -0.5..0.5 so that scaling by (width, height) gives a centred quad of
     // exactly that size — placement maths stays in metres with the origin in the middle.
     v_uv = vec2(a_pos.x + 0.5, 0.5 - a_pos.y);
-    gl_Position = u_mvp * vec4(a_pos, 0.0, 1.0);
+    vec4 corner = vec4(a_pos, 0.0, 1.0);
+    if (u_edges > 0.5) {
+        corner = a_pos.x < 0.0 ? vec4(1.0, 0.0, a_pos.y, 0.0) : vec4(0.0, 1.0, a_pos.y, 0.0);
+    }
+    gl_Position = u_mvp * corner;
 }
 "#;
 
@@ -449,9 +459,10 @@ impl RoundedPipeline {
 pub struct QuadPipeline {
     plain: QuadProgram,
     quad: UnitQuad,
-    /// Whether the next quads' left and right edges are seams ([`QuadPipeline::seams`]): kept
-    /// for the external shader ([`external_shader`]), which is given it at each of its draws.
-    seams: std::cell::Cell<(f32, f32)>,
+    /// Whether the next quads are strips, and which of their edges are seams
+    /// ([`QuadPipeline::strip`]): kept for the external shader ([`external_shader`]), which is
+    /// given it at each of its draws.
+    strip: std::cell::Cell<Option<(bool, bool)>>,
 }
 
 /// One program of the quad pipeline, and where its uniforms are.
@@ -464,6 +475,7 @@ struct QuadProgram {
     loc_uv_range: i32,
     loc_opaque: i32,
     loc_seam: i32,
+    loc_edges: i32,
     /// The picture's size in its texels: the external shader's, which cannot ask GL for it.
     loc_size: i32,
 }
@@ -479,8 +491,16 @@ impl QuadProgram {
             loc_uv_range: gl.GetUniformLocation(program, name("u_uv_range").as_ptr()),
             loc_opaque: gl.GetUniformLocation(program, name("u_opaque").as_ptr()),
             loc_seam: gl.GetUniformLocation(program, name("u_seam").as_ptr()),
+            loc_edges: gl.GetUniformLocation(program, name("u_edges").as_ptr()),
             loc_size: gl.GetUniformLocation(program, name("u_size").as_ptr()),
         }
+    }
+
+    /// Say whether what this program draws next is a strip ([`QuadPipeline::strip`]).
+    unsafe fn strip(&self, gl: &ffi::Gles2, strip: Option<(bool, bool)>) {
+        let (left, right) = strip.unwrap_or_default();
+        gl.Uniform2f(self.loc_seam, left as u32 as f32, right as u32 as f32);
+        gl.Uniform1f(self.loc_edges, strip.is_some() as u32 as f32);
     }
 }
 
@@ -569,7 +589,7 @@ impl QuadPipeline {
     unsafe fn build(gl: &ffi::Gles2) -> Result<Self, String> {
         let plain = QuadProgram::of(gl, link(gl, QUAD_VERT, QUAD_FRAG)?);
         let quad = make_unit_quad(gl);
-        Ok(Self { plain, quad, seams: std::cell::Cell::new((0.0, 0.0)) })
+        Ok(Self { plain, quad, strip: std::cell::Cell::new(None) })
     }
 
     /// Whether external images are drawn as they are: see [`draws_external`].
@@ -577,19 +597,19 @@ impl QuadPipeline {
         draws_external()
     }
 
-    /// Say whether the next quads' left and right edges join a neighbour, so they are not
-    /// softened. **Sticky**: it holds until it is set again, so whoever sets it must put it
-    /// back to `(false, false)` afterwards, which is what every other draw assumes.
+    /// Say whether the next quads are strips of a bent surface, each given by its edges
+    /// (`scene::Cut`), and whether its left and right ones join a neighbour, so that they are not
+    /// softened. **Sticky**: it holds until it is set again, so whoever sets it must put it back to
+    /// `None` afterwards, which is what every other draw assumes.
     ///
     /// # Safety
     /// Must be called with the GL context current.
-    pub unsafe fn seams(&self, gl: &ffi::Gles2, left: bool, right: bool) {
-        let seams = (left as u32 as f32, right as u32 as f32);
+    pub unsafe fn strip(&self, gl: &ffi::Gles2, strip: Option<(bool, bool)>) {
         // The plain shader's, set now and kept by GL until it is set again, as it always was;
         // the external shader is given it at each of its own draws.
         gl.UseProgram(self.plain.program);
-        gl.Uniform2f(self.plain.loc_seam, seams.0, seams.1);
-        self.seams.set(seams);
+        self.plain.strip(gl, strip);
+        self.strip.set(strip);
     }
 
     /// Which program draws a picture, and the target it is bound by: one GL holds as an external
@@ -726,10 +746,9 @@ impl QuadPipeline {
             uv_range[3],
         );
         gl.Uniform1f(p.loc_opaque, opaque);
-        // (The plain shader has its seams from `seams`, as it always had.)
+        // (The plain shader has its strip from `strip`, as it always had its seams.)
         if target != ffi::TEXTURE_2D {
-            let (left, right) = self.seams.get();
-            gl.Uniform2f(p.loc_seam, left, right);
+            p.strip(gl, self.strip.get());
             let (w, h) = crate::scene::external_size(texture).unwrap_or((1, 1));
             gl.Uniform2f(p.loc_size, w as f32, h as f32);
         }
