@@ -2759,6 +2759,9 @@ impl Session {
         for event in std::mem::take(&mut self.pointed) {
             self.said(event, room);
         }
+        if let Some(event) = crate::window_menu::gone_with_its_window(room.state, room.shell) {
+            self.said(event, room);
+        }
         if room.shell.wants_text() && !room.keyboard.open {
             room.keyboard.open = true;
             self.keyboard_for_shell = true;

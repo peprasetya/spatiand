@@ -678,6 +678,8 @@ pub fn run(
                 break;
             }
             let mut shell_events: Vec<ShellEvent> = std::mem::take(&mut pointed_events);
+            // A window that closed under its own menu takes the menu with it, before a press is read.
+            shell_events.extend(crate::window_menu::gone_with_its_window(&runtime.state, &mut shell));
             if super::recentre_requested().swap(false, std::sync::atomic::Ordering::SeqCst) {
                 shell_events.push(ShellEvent::Hud(HudAction::Recentre));
             }

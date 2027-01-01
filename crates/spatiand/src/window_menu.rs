@@ -126,6 +126,26 @@ impl Tools {
     }
 }
 
+/// **A window's own menu goes with its window**: closed, put away or inside another's place now,
+/// it is not drawn, and its menu with it -- and that menu still had the pointer and the keys, so
+/// the next press went to nothing anyone saw. Asked by every room loop once a frame, before its
+/// input is read; what the shell says of it is the loop's to hear, as any event.
+pub fn gone_with_its_window(state: &Spatiand, shell: &mut Shell) -> Option<ShellEvent> {
+    if shell.mode() != Mode::WindowMenu {
+        return None;
+    }
+    let id = shell.window_menu().window();
+    let there = state
+        .space
+        .elements()
+        .any(|w| state.layout.id_of(w) == Some(id) && state.layout.get(w).is_some() && !state.layout.is_hidden(w));
+    if there {
+        None
+    } else {
+        shell.put_away()
+    }
+}
+
 /// Which window is on the device's screen after `asked` was chosen in its menu: that one, or
 /// none if it was the one there.
 pub fn screen_after(on_screen: Option<Window>, asked: Window) -> Option<Window> {
@@ -260,5 +280,39 @@ mod tests {
         let mut tools = Tools::default();
         let shell = Shell::new(Vec::new(), spatiand_shell::DesktopPanels::default(), true);
         assert!(tools.shot_due(&shell, false).is_none());
+    }
+
+    #[test]
+    fn a_windows_menu_goes_with_its_window_and_with_one_put_away() {
+        use crate::state::away_tests::{room, shown_window, turn, Client};
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, xdg, toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let (_s, _x, _t, other) = shown_window(&mut room, &mut client, 6);
+        let mut shell = Shell::new(Vec::new(), spatiand_shell::DesktopPanels::default(), true);
+        let tools = Tools::default();
+        // Open over a window that is there: it stays, frame after frame.
+        tools.open(&mut room.state, &mut shell, &window, None);
+        assert_eq!(gone_with_its_window(&room.state, &mut shell), None);
+        assert_eq!(shell.mode(), Mode::WindowMenu);
+        // Another window put away is nothing to it; its own is (the assistant puts windows away).
+        room.state.hide_window(&other);
+        assert_eq!(gone_with_its_window(&room.state, &mut shell), None);
+        room.state.hide_window(&window);
+        assert_eq!(gone_with_its_window(&room.state, &mut shell), Some(ShellEvent::ModeChanged(Mode::World)));
+        room.state.show_window(&window);
+        // Its application closes the window under the open menu.
+        tools.open(&mut room.state, &mut shell, &window, None);
+        toplevel.destroy();
+        xdg.destroy();
+        surface.destroy();
+        turn(&mut room, &mut client);
+        assert_eq!(gone_with_its_window(&room.state, &mut shell), Some(ShellEvent::ModeChanged(Mode::World)));
+        assert!(!shell.menu_is_open(), "the next press is not a menu's nobody sees");
+        assert_eq!(gone_with_its_window(&room.state, &mut shell), None, "said once");
+        // Any other menu is left as it is.
+        shell.handle(spatiand_shell::Intent::ToggleHud);
+        assert_eq!(gone_with_its_window(&room.state, &mut shell), None);
+        assert_eq!(shell.mode(), Mode::Hud);
     }
 }

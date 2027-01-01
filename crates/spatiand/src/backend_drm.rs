@@ -1095,6 +1095,8 @@ pub fn run(
             // two-thumb gesture all see the same instant. Reading the device separately for
             // each would let them disagree about whether a thumb is down.
             let mut shell_events: Vec<ShellEvent> = std::mem::take(&mut pointed_events);
+            // A window that closed under its own menu takes the menu with it, before a press is read.
+            shell_events.extend(crate::window_menu::gone_with_its_window(&runtime.state, &mut shell));
             // A Mac window's application menus, a level at a time as its host reads them
             // (`remote::menu`), as in the Beam Pro's and the Mac's room.
             match crate::remote::menu::said() {
