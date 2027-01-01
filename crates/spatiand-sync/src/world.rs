@@ -70,7 +70,8 @@ impl Two {
                 for entry in std::fs::read_dir(folder).unwrap().flatten() {
                     if entry.path().is_dir() {
                         folders.push(entry.path());
-                    } else if ignored(&entry.file_name().to_string_lossy()) {
+                    } else if ignored(&entry.file_name().to_string_lossy()) && !entry.file_name().to_string_lossy().starts_with(".nfs") {
+                        // (Those are a share's own, where these tests are on one: of a file that went while it was open, and gone a moment later.)
                         beside.push(entry.path());
                     }
                 }

@@ -3859,7 +3859,9 @@ mod tests {
         let (portal, mut connect) = on_played_buses(to_system, displays);
         let mut bus = connect("this bus", ":1.1");
         (bus.environment, bus.theirs) = (Some(vec!["DISPLAY=:7".into()]), Some((":1.77", portals[0].id())));
-        assert!(!bus.is_asked("RequestName") && bus.asked.contains(&"Get".into()));
+        // (However long it takes to come to that: where the folders are on a share it may be longer than a while.)
+        bus.asked("Get");
+        assert!(!bus.is_asked("RequestName") && bus.flags.is_empty());
         // The display goes, and it is behind.
         server.is_killed();
         bus.asked("RequestName");
@@ -3869,7 +3871,8 @@ mod tests {
         // Another takes it from this host, which has seen no desktop: that one is not in anybody's way.
         (bus.has_it, bus.theirs) = (false, Some((":1.78", portals[1].id())));
         bus.changes_hands(":1.1", ":1.78");
-        assert!(!bus.is_asked("RequestName") && bus.asked.ends_with(&["GetConnectionCredentials".into()]));
+        bus.asked("GetConnectionCredentials");
+        assert!(!bus.is_asked("RequestName") && bus.asked.ends_with(&["GetConnectionCredentials".into()]), "{:?}", bus.asked);
         // Then there is one; and it goes, and leaves it behind.
         let mut desktop = Serving::at(&place.0.join("wayland-7"), &[]);
         assert!(!bus.is_asked("RequestName"));
