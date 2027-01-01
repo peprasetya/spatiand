@@ -2278,6 +2278,13 @@ impl XdgShellHandler for Spatiand {
         log::info!("a menu asked to move; repositioned (token {token})");
     }
 
+    /// A menu has closed: forgotten. Smithay keeps each until it is asked to let the dead ones go,
+    /// and nothing asked: every menu ever opened was gone over again at each commit of any window
+    /// (`PopupManager::find_popup`), 10 microseconds more for every thousand.
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.popups.cleanup();
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         // Out of the place it was inside, and its own places' windows asked to close.
         crate::embed::gone(self, surface.wl_surface());
@@ -4231,6 +4238,46 @@ mod client_tests {
         let (surface, xdg) = roleless(client);
         let popup = xdg.get_popup(Some(parent), &below_right(client, at, size), &client.queue.handle(), ());
         (surface, xdg, popup)
+    }
+
+    /// How many menus the room keeps account of, closed ones with them.
+    fn menus_kept(room: &Room) -> usize {
+        format!("{:?}", room.state.popups).matches("PopupSurface {").count()
+    }
+
+    #[test]
+    fn a_menu_that_has_closed_is_forgotten_and_one_still_open_is_not() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, xdg, _toplevel, _window) = shown_window(&mut room, &mut client, 6);
+        let (open, open_xdg, open_popup) = menu(&client, &xdg, (0, 0), (10, 10));
+        open.commit();
+        turn(&mut room, &mut client);
+        let one = menus_kept(&room);
+        assert!(one > 0, "the one open: {:?}", room.state.popups);
+        for _ in 0..20 {
+            let (surface, its, popup) = menu(&client, &xdg, (2, 2), (10, 10));
+            surface.commit();
+            turn(&mut room, &mut client);
+            popup.destroy();
+            its.destroy();
+            surface.destroy();
+            turn(&mut room, &mut client);
+        }
+        assert!(menus_kept(&room) <= one, "{} kept with one open", menus_kept(&room));
+        let root = room.state.space.elements().next().and_then(|w| w.toplevel().cloned()).expect("the window");
+        assert_eq!(smithay::desktop::PopupManager::popups_for_surface(root.wl_surface()).count(), 1, "the one open is its window's still");
+        // And one opened after the last has closed is known as the first was.
+        open_popup.destroy();
+        open_xdg.destroy();
+        open.destroy();
+        turn(&mut room, &mut client);
+        assert_eq!(menus_kept(&room), 0);
+        let (again, _again_xdg, _again_popup) = menu(&client, &xdg, (0, 0), (10, 10));
+        again.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(smithay::desktop::PopupManager::popups_for_surface(root.wl_surface()).count(), 1);
+        assert!(menus_kept(&room) > 0, "and is kept account of");
     }
 
     /// `what` done in a room of its own, or the room did not come back from it in ten seconds.
