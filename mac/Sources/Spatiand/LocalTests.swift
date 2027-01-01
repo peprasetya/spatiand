@@ -157,6 +157,28 @@ enum LocalTests {
         check("not chosen, nothing is done", output(false, now: "speakers") == .nothing)
         check("nor while there is no output to be read", output(true, now: nil) == .nothing && output(false, taken: true, now: nil, kept: "speakers") == .nothing)
 
+        // --- a default device just set (`DefaultDevice.Asked`): macOS changes it a moment after
+        var asked = DefaultDevice.Asked<String>()
+        check("nothing asked for: what macOS says", asked.last() == nil)
+        asked.ask("own", actual: "buddy")
+        asked.ask("buddy", actual: "buddy")
+        check("put back and set again in one go: the last one asked for", asked.last() == "buddy")
+        asked.heard("own")
+        check("the first of the two done, the last is still to come", asked.last() == "buddy")
+        asked.heard("buddy")
+        check("that one done too: what macOS says", asked.last() == nil)
+        asked.ask("own", actual: "buddy")
+        asked.ask("buddy", actual: "buddy")
+        asked.heard("buddy")
+        check("both told at once", asked.last() == nil)
+        asked.ask("buddy", actual: "own")
+        asked.heard("headphones")
+        check("another chosen by hand at that moment is not overlooked", asked.last() == nil)
+        asked.ask("own", actual: "own")
+        check("one that is there already is not waited for", asked.last() == nil)
+        asked.ask("buddy", actual: "own", at: Date(timeIntervalSinceNow: -6))
+        check("nor one that macOS never made the default", asked.last() == nil)
+
         // --- the curtain over this Mac's screens while a device uses it (`CurtainRule`): nothing is covered,
         // woken or put to sleep here
         func curtain(up: Bool, attached: Bool = true, asleep: Bool = false, locked: Bool = false, hand: Bool = false, wanted: Bool = true) -> CurtainRule.Step {
