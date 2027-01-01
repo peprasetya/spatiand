@@ -899,6 +899,10 @@ pub fn press_emoji(
     time_ms: u32,
 ) -> bool {
     let Some(text) = keyboard.text_of(key) else { return false };
+    // A menu that takes no text has the keys all the same: typed nowhere, as a letter is.
+    if shell.menu_is_open() && !shell.wants_text() && !shell.searches() {
+        return true;
+    }
     keyboard.press(key);
     if shell.wants_text() {
         shell.type_text(text);

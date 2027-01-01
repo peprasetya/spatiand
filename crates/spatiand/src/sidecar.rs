@@ -889,6 +889,26 @@ impl Sidecar {
         }
     }
 
+    /// Whatever is held on the panel is held no more: the fingers on it are somebody else's now.
+    fn let_go(&mut self) {
+        self.held = None;
+        self.exit_hold = None;
+        self.touches.clear();
+        self.pressed.clear();
+    }
+
+    /// What the touchscreen reported this frame, if anything, with a window shown on the panel
+    /// (`window_shown`) or the panel's own page. Under a window the page is not there to be
+    /// touched: its sliders and its exit button are not to be hit unseen, and what was held as the
+    /// window came is let go of, as the fingers' lifting is not heard here any more.
+    pub fn touched(&mut self, events: &[spatiand_input::TouchEvent], window_shown: bool, levels: Levels, audio: &Audio) -> Vec<Action> {
+        if window_shown {
+            self.let_go();
+            return Vec::new();
+        }
+        self.touch(events, levels, audio)
+    }
+
     /// Feed the touchscreen, and say what the machine should now do.
     ///
     /// Returning actions rather than calling PipeWire and writing to sysfs from here keeps this
@@ -2980,6 +3000,34 @@ mod tests {
         );
         assert!(s.knob_value(Knob::Volume, all()).is_none());
         assert!(s.touches.is_empty(), "the dot should go with the finger");
+    }
+
+    /// The window comes onto the panel while fingers are on it -- by a button of the controller,
+    /// or from its menu in the room -- and they lift under it. The exit button's two seconds ran
+    /// out with nobody holding it, and the session ended; a slider stayed held, and no other
+    /// finger could move one again.
+    #[test]
+    fn a_finger_on_the_panel_as_a_window_covers_it_holds_nothing_after() {
+        let mut s = sidecar((800, 1280));
+        let volume = s.rows(all()).slider(Knob::Volume).expect("volume card");
+        let exit = s.exit_button();
+        let fingers = [press(&s, 0, volume.x + 40.0, volume.y + 20.0), press(&s, 1, exit.x + exit.w * 0.5, exit.y + exit.h * 0.5)];
+        assert_eq!(s.touched(&fingers, false, all(), &Audio::default()), [Action::Moved(Knob::Volume)]);
+        assert!(s.exit_hold.is_some());
+        // Covered, with nothing said by the touchscreen: both fingers rest where they were.
+        assert!(s.touched(&[], true, all(), &Audio::default()).is_empty());
+        assert!(s.exit_hold.is_none(), "the session would end by itself");
+        assert!(s.knob_value(Knob::Volume, all()).is_none() && s.touches.is_empty());
+        // They lift, and another comes down on the exit: the window's, not the panel's.
+        let under = [up(0), up(1), press(&s, 0, exit.x + exit.w * 0.5, exit.y + exit.h * 0.5)];
+        assert!(s.touched(&under, true, all(), &Audio::default()).is_empty());
+        assert!(s.exit_hold.is_none());
+        // The panel its own again with that finger still down: it holds nothing, and lifts. The
+        // next one has the slider.
+        assert!(s.touched(&[drag(&s, 0, exit.x + exit.w * 0.5, exit.y + exit.h * 0.5), up(0)], false, all(), &Audio::default()).is_empty());
+        assert!(s.exit_hold.is_none());
+        assert_eq!(s.touched(&[press(&s, 2, volume.x + 40.0, volume.y + 20.0)], false, all(), &Audio::default()), [Action::Moved(Knob::Volume)]);
+        assert!(s.knob_value(Knob::Volume, all()).is_some());
     }
 
     #[test]

@@ -4241,10 +4241,9 @@ pub fn run(
                     // What comes out is nothing while it sleeps, and nothing for the finger
                     // that woke it.
                     let events = screen_sleep.touches(touch.poll(), std::time::Instant::now());
-                    // While a window is shown the dashboard is not there to be touched: its
-                    // sliders and its exit button are not to be hit unseen.
-                    if !events.is_empty() && shown.is_none() {
-                        for action in ui.touch(&events, levels, &audio) {
+                    // And a window put there takes the panel from the fingers on it: `touched`.
+                    if !events.is_empty() || shown.is_some() {
+                        for action in ui.touched(&events, shown.is_some(), levels, &audio) {
                             let knob = match action {
                                 crate::sidecar::Action::Moved(knob) => knob,
                                 crate::sidecar::Action::ChooseDevice(direction, id) => {
@@ -4279,19 +4278,8 @@ pub fn run(
                                     }
                                     if key.role == spatiand_shell::keyboard::Role::Dictate {
                                         dictation.press(&runtime.state, shell.wants_text());
-                                    } else if crate::input_map::press_emoji(&mut runtime.state, &mut shell, &mut keyboard, &mut prefs, key, time_ms) {
-                                        // An emoji: typed as the text it is.
-                                    } else if let Some(stroke) = keyboard.press(key) {
-                                        if shell.wants_text() {
-                                            typed_event = typed_event
-                                                .or(type_into_shell(&mut shell, key, &stroke));
-                                        } else if shell.searches() {
-                                            typed_event = typed_event.or(
-                                                crate::input_map::stroke_in_launcher(&mut shell, key, &stroke),
-                                            );
-                                        } else {
-                                            send_stroke(&mut runtime.state, stroke, time_ms);
-                                        }
+                                    } else {
+                                        typed_event = typed_event.or(panel_key(&mut runtime.state, &mut shell, &mut keyboard, &mut menu_keys, &mut prefs, key, time_ms));
                                     }
                                     keyboard.after_press(key);
                                     // Shown as pressed for a moment. See `PRESS_SHOWN`.
@@ -5228,6 +5216,46 @@ mod tests {
         }
     }
 
+    /// The panel's keyboard is there with the settings open in the room, which take a keyboard's
+    /// keys: what was typed on it went to the window behind them.
+    #[test]
+    fn a_key_of_the_panel_is_the_open_menus_and_not_the_window_behind_it() {
+        use crate::state::away_tests::{room, shown_window, turn, Client};
+        use spatiand_shell::{keyboard as kb, Mode};
+        use wayland_client::protocol::wl_seat;
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let _keys = client.bind::<wl_seat::WlSeat>("wl_seat", 5).get_keyboard(&client.queue.handle(), ());
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        room.state.focus_window(&window);
+        turn(&mut room, &mut client);
+        client.seen.keys.clear();
+        let mut shell = Shell::new(vec![], spatiand_shell::DesktopPanels::ALL, true);
+        let (mut keyboard, mut menu_keys, mut prefs) = (spatiand_shell::Keyboard { open: true, ..Default::default() }, Default::default(), Default::default());
+        let mut press = |room: &mut crate::state::away_tests::Room, shell: &mut Shell, code: u32| {
+            let key = kb::ROWS.iter().flat_map(|row| row.iter()).find(|key| key.code == code).expect("the key");
+            let event = panel_key(&mut room.state, shell, &mut keyboard, &mut menu_keys, &mut prefs, key, 1);
+            keyboard.after_press(key);
+            event
+        };
+        assert_eq!(press(&mut room, &mut shell, 30), None);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.keys, [("down", 30), ("up", 30)], "with no menu open it is the window's");
+        client.seen.keys.clear();
+        shell.handle(spatiand_shell::Intent::ToggleHud);
+        assert_eq!(shell.mode(), Mode::Hud);
+        for code in [30, kb::KEY_BACKSPACE, 108, kb::KEY_ESC] {
+            let event = press(&mut room, &mut shell, code);
+            assert_eq!(event, (code == kb::KEY_ESC).then_some(ShellEvent::ModeChanged(Mode::World)), "as a real keyboard's does: {code}");
+        }
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.keys, [], "typed into the window behind the settings");
+        // Closed, the next is the window's again.
+        press(&mut room, &mut shell, 30);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.keys, [("down", 30), ("up", 30)]);
+    }
+
     /// The frames of a quick click on a PlayStation pad's touchpad on a PC, as the loop takes them:
     /// what it presses and lets go of.
     fn a_quick_click(still_held: impl Fn(Option<spatiand_input::ControllerState>, bool) -> Option<spatiand_input::ControllerState>) -> Vec<bool> {
@@ -5446,6 +5474,44 @@ fn toggle_click(
     // Nothing to do when it goes off: the output is kept awake by `Clicks::wanted`, which the
     // frame below sets from this same flag, so switching the sound off lets it sleep from the
     // next pass on. A second way to say it here is a second thing to keep in step.
+}
+
+/// A key of the panel's keyboard: to the menu that asks for text, to the launcher's filter, or to
+/// the window in use. What it makes the shell do is handed back for the next frame's events.
+///
+/// **Any other menu that is open takes it, as it takes a real keyboard's** (`MenuKeys`): the arrows
+/// walk the settings, Enter chooses, Escape backs out, and the rest does nothing. In the room the
+/// keyboard has no pointer then; the panel's is under a thumb all the same, and typed into the
+/// window behind.
+fn panel_key(
+    state: &mut Spatiand,
+    shell: &mut Shell,
+    keyboard: &mut spatiand_shell::Keyboard,
+    menu_keys: &mut crate::input_map::MenuKeys,
+    prefs: &mut crate::prefs::Prefs,
+    key: &spatiand_shell::Key,
+    time_ms: u32,
+) -> Option<ShellEvent> {
+    if crate::input_map::press_emoji(state, shell, keyboard, prefs, key, time_ms) {
+        // An emoji: typed as the text it is.
+        return None;
+    }
+    let stroke = keyboard.press(key)?;
+    if shell.wants_text() {
+        return type_into_shell(shell, key, &stroke);
+    }
+    if shell.searches() {
+        return crate::input_map::stroke_in_launcher(shell, key, &stroke);
+    }
+    // Down and up together, as a stroke is.
+    let mut events = Vec::new();
+    let taken = menu_keys.key(shell, stroke.code, true, &mut events);
+    menu_keys.key(shell, stroke.code, false, &mut events);
+    if taken {
+        return events.pop();
+    }
+    send_stroke(state, stroke, time_ms);
+    None
 }
 
 /// A key pressed while the shell is asking for text: the address of a computer to pair with.
