@@ -118,7 +118,8 @@ impl Host {
 
     /// Another session, or none: it says for itself what it shows, and has been told nothing of any window.
     pub fn nothing_is_told(&mut self) {
-        self.session_shows_beside = false;
+        (self.session_shows_beside, self.session_has_a_pointer) = (false, false);
+        self.pointer.is_untold();
         for tracked in &mut self.windows {
             tracked.told = None;
         }

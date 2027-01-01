@@ -202,14 +202,18 @@ pub enum ClientMessage {
     /// After `LinkHad`: a host built before it passes it over.
     Away { #[serde(deserialize_with = "crate::listed")] windows: Vec<WindowId> },
     /// **What this session does with what a host says, that one built before this did not**: said once, after `Hello`, to
-    /// every host. To a session that never says it, a host sends what it sent before.
+    /// every host.
     ///
     /// `beside`: it shows what hangs past a window's edge ([`HostMessage::Part`]). A host that draws an application's menus
     /// into its window's own picture then lets one that the window is too small for hang past the edge, and makes the
-    /// picture as much larger; else the menu is kept inside the window, and cut off there.
+    /// picture as much larger. For any other session the menu is kept inside the window, and cut off there.
+    ///
+    /// `shapes`: it has a pointer of its own for where an application shows no more than an arrow, or none, and is told that
+    /// with a picture of no width and no height ([`HostMessage::Cursor`]). Any other session is sent the arrow as the picture
+    /// that it is, and a clear one for none.
     ///
     /// Last, and must stay so: a host built before it passes it over.
-    Reads { beside: bool },
+    Reads { beside: bool, shapes: bool },
 }
 
 /// What the host sends.
@@ -242,7 +246,11 @@ pub enum HostMessage {
         height: u32,
         eyes: Eyes,
     },
-    /// What the pointer should look like over this window, as premultiplied BGRA.
+    /// What the pointer should look like over this host's windows, as premultiplied BGRA: as the application it is over has
+    /// it, with what is being dragged. Said whenever it is another. Of no width and no height it is the session's own, which
+    /// only a session is told that says it reads that ([`ClientMessage::Reads`]'s `shapes`).
+    ///
+    /// (No host said this before 2027, and a room from before passes it over.)
     Cursor {
         width: u32,
         height: u32,
@@ -920,7 +928,7 @@ mod tests {
             ClientMessage::LinkHad { id: 8 },
             ClientMessage::Away { windows: vec![] },
             ClientMessage::Away { windows: vec![WindowId(3), WindowId(9)] },
-            ClientMessage::Reads { beside: true },
+            ClientMessage::Reads { beside: true, shapes: false },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -1266,10 +1274,10 @@ mod tests {
     #[test]
     fn what_a_session_reads_is_a_message_an_older_host_passes_over() {
         let away = crate::to_bytes(&ClientMessage::Away { windows: vec![] }).unwrap();
-        let reads = crate::to_bytes(&ClientMessage::Reads { beside: true }).unwrap();
+        let reads = crate::to_bytes(&ClientMessage::Reads { beside: true, shapes: true }).unwrap();
         assert_eq!(reads[0], away[0] + 1);
         // And as the Mac's host hands it to its app.
-        assert_eq!(serde_json::to_string(&ClientMessage::Reads { beside: true }).unwrap(), r#"{"Reads":{"beside":true}}"#);
+        assert_eq!(serde_json::to_string(&ClientMessage::Reads { beside: true, shapes: false }).unwrap(), r#"{"Reads":{"beside":true,"shapes":false}}"#);
     }
 
     /// `says_had` came after `opens`: either end may have been built before it.

@@ -234,6 +234,9 @@ pub struct Host {
     pub session_opens_links: bool,
     /// Whether it said it shows what hangs past a window's edge (`ClientMessage::Reads`): `beside`.
     pub session_shows_beside: bool,
+    /// And that it has a pointer of its own, where an application shows none but the arrow: `pointer`.
+    pub session_has_a_pointer: bool,
+    pub pointer: crate::pointer::Pointer,
     /// The event loop, which serving an X11 selection needs in order to wait on a pipe.
     pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Host>,
     /// Windows that have appeared or gone since the last time anyone looked.
@@ -392,6 +395,8 @@ impl Host {
             links: None,
             session_opens_links: false,
             session_shows_beside: false,
+            session_has_a_pointer: false,
+            pointer: Default::default(),
             loop_handle: loop_handle.clone(),
             arrived: Vec::new(),
             departed: Vec::new(),
@@ -801,6 +806,7 @@ impl CompositorHandler for Host {
             crate::sizing::keep_in_step(&window);
         }
         self.popups.commit(surface);
+        self.pointer.drawn(surface);
         if let Some(tracked) = self.tracked_mut(&root) {
             tracked.commits += 1;
             tracked.last_commit = Some(std::time::Instant::now());
@@ -955,8 +961,8 @@ impl SeatHandler for Host {
         &mut self.seat_state
     }
 
-    /// The session draws its own pointer, so what a client sets is not shown -- but whether it
-    /// hid it is worth knowing: XWayland locks the pointer for a warp only while it is hidden.
+    /// The session is told what it looks like (`pointer`). Whether an application hid it is worth
+    /// knowing here too: XWayland locks the pointer for a warp only while it is hidden.
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: smithay::input::pointer::CursorImageStatus) {
         use std::sync::atomic::{AtomicBool, Ordering};
         static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -964,6 +970,7 @@ impl SeatHandler for Host {
         if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
             log::info!("pointer: the application {} its cursor", if hidden { "hid" } else { "showed" });
         }
+        self.pointer.is(image);
     }
 
     /// **Give the clipboard to whoever has the keyboard.**
@@ -1063,7 +1070,20 @@ impl DataDeviceHandler for Host {
         &self.data_device_state
     }
 }
-impl ClientDndGrabHandler for Host {}
+impl ClientDndGrabHandler for Host {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        self.pointer.drags(icon);
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.pointer.drags(None);
+    }
+}
 impl ServerDndGrabHandler for Host {}
 
 impl smithay::wayland::output::OutputHandler for Host {}

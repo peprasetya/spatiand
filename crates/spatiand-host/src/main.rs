@@ -55,6 +55,10 @@ mod nodes;
 mod pace;
 mod pad;
 mod pair;
+mod pointer;
+// What an application has the pointer look like is read here as the room reads its own applications'.
+#[path = "../../spatiand/src/pointer_picture.rs"]
+mod pointer_picture;
 /// Where a menu goes: the room's file.
 #[path = "../../spatiand/src/popup_place.rs"]
 mod popup_place;
@@ -1471,6 +1475,13 @@ fn run_host(
             }
         }
 
+        // --- and what it looks like, where the session does ---
+        if let (Some(net), true) = (&net, attached) {
+            if let Some(look) = host.pointer_looks(now, &mut due) {
+                net.send(ToSession::Control(look));
+            }
+        }
+
         // --- encode whatever is new, for whoever is listening ---
         if let (Some(renderer), true) = (renderer.as_mut(), net.is_some() && attached || encoded_file.is_some()) {
             let work: Vec<(u32, smithay::desktop::Window, beside::Picture, u64)> = host
@@ -2337,7 +2348,10 @@ fn said(
             }
         }
         // From now on a menu that its window is too small for hangs past the edge (`beside`).
-        Says::Reads { beside } => host.session_shows_beside = beside,
+        Says::Reads { beside, shapes } => {
+            (host.session_shows_beside, host.session_has_a_pointer) = (beside, shapes);
+            host.pointer.is_untold();
+        }
         // It has that link: not one to be opened here when it goes.
         Says::LinkHad { id } => {
             if let Some(links) = host.links.as_mut() {

@@ -343,6 +343,11 @@ pub struct Client {
     last_time: u32,
     /// Which window the pointer is over, so a button knows where it landed.
     pointer_on: Option<u32>,
+    /// What it is heard by, and the latest entering of a window, which its picture is set by; and the picture the host has
+    /// for it ([`Client::set_cursor`]), with the point of that that points.
+    pointer: Option<wl_pointer::WlPointer>,
+    entered: u32,
+    cursor: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer, (i32, i32))>,
     /// This frame's scroll is a finger's (`axis_source`), not a wheel's.
     scroll_by_finger: bool,
     /// Which window has the keys.
@@ -433,6 +438,9 @@ impl Client {
             input: Vec::new(),
             last_time: 0,
             pointer_on: None,
+            pointer: None,
+            entered: 0,
+            cursor: None,
             scroll_by_finger: false,
             keyboard_on: None,
             held_keys: Vec::new(),
@@ -536,6 +544,37 @@ impl Client {
             .get_or_insert_with(|| xr.get_xr_surface(&window.surface, &self.handle, id));
         let [x, y, z, w] = orientation.map(|c| (c * 1e6).round() as i32);
         surface.set_frame_pose(token, x, y, z, w);
+    }
+
+    /// **The pointer over this host's windows looks like this**: premultiplied BGRA, and the point of it that points. Set as
+    /// every application sets it, and so drawn as theirs is. Of no size, it is the room's own.
+    pub fn set_cursor(&mut self, (width, height): (u32, u32), hotspot: (u32, u32), pixels: &[u8]) {
+        let was = self.cursor.take();
+        let is_one = (1..=1024).contains(&width) && (1..=1024).contains(&height) && pixels.len() == (width * height * 4) as usize;
+        if let Some(file) = is_one.then(|| shared_memory(pixels).map_err(|e| log::warn!("remote: no picture for the pointer: {e}")).ok()).flatten() {
+            let pool = self.shm.create_pool(file.as_fd(), pixels.len() as i32, &self.handle, ());
+            let (w, h) = (width as i32, height as i32);
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &self.handle, (u32::MAX, u32::MAX));
+            pool.destroy();
+            let surface = self.compositor.create_surface(&self.handle, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, w, h);
+            surface.commit();
+            self.cursor = Some((surface, buffer, (hotspot.0.min(width) as i32, hotspot.1.min(height) as i32)));
+        }
+        self.point();
+        if let Some((surface, buffer, _)) = was {
+            surface.destroy();
+            buffer.destroy();
+        }
+    }
+
+    /// Have the room show that picture, for as long as the pointer is on a window here.
+    fn point(&self) {
+        if let Some(pointer) = self.pointer.as_ref().filter(|_| self.pointer_on.is_some()) {
+            let (surface, at) = self.cursor.as_ref().map_or((None, (0, 0)), |(surface, _, at)| (Some(surface), *at));
+            pointer.set_cursor(self.entered, surface, at.0, at.1);
+        }
     }
 
     /// Say whether a remote window's application draws the pointer over it itself.
@@ -1295,13 +1334,11 @@ impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for Client {
 }
 
 /// Memory to share with the compositor, holding `pixels`.
-#[cfg(any(target_os = "android", target_os = "macos"))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn shared_memory(pixels: &[u8]) -> Result<std::fs::File, String> {
     use std::io::{Seek, Write};
-    use std::os::fd::FromRawFd;
     #[cfg(target_os = "android")]
     let mut file = {
+        use std::os::fd::FromRawFd;
         let fd = unsafe { libc::memfd_create(c"spatiand-still".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             return Err(format!("could not make shared memory: {}", std::io::Error::last_os_error()));
@@ -1378,7 +1415,7 @@ impl Dispatch<zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, ()> for Cl
 
 impl Dispatch<wl_seat::WlSeat, ()> for Client {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         seat: &wl_seat::WlSeat,
         event: wl_seat::Event,
         _data: &(),
@@ -1390,7 +1427,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for Client {
         } = event
         {
             if capabilities.contains(wl_seat::Capability::Pointer) {
-                seat.get_pointer(handle, ());
+                state.pointer = Some(seat.get_pointer(handle, ()));
             }
             if capabilities.contains(wl_seat::Capability::Keyboard) {
                 seat.get_keyboard(handle, ());
@@ -1410,12 +1447,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
     ) {
         match event {
             wl_pointer::Event::Enter {
+                serial,
                 surface,
                 surface_x,
                 surface_y,
-                ..
             } => {
                 state.pointer_on = state.ids.get(&surface).copied();
+                state.entered = serial;
+                state.point();
                 if let Some(id) = state.pointer_on {
                     state.told(
                         id,

@@ -51,6 +51,9 @@ use crate::window::WindowLayout;
 #[path = "popup_place.rs"]
 mod popup_place;
 use popup_place::place_popup;
+// And how an application has the pointer look over it (`Spatiand::pointer_shape`).
+#[path = "pointer_picture.rs"]
+mod pointer_picture;
 
 /// Pixel size proposed to a new toplevel.
 ///
@@ -215,6 +218,10 @@ pub struct Spatiand {
     /// the room -- and the picture it gave to go with it, drawn at the pointer.
     pub dragging: bool,
     pub drag_icon: Option<WlSurface>,
+    /// What the application under the pointer has set for it to look like, and that again where it is more than a plain
+    /// arrow (`pointer_picture`), with the point of it that points: drawn in the place of the room's own (`scene::Shape`).
+    pointer_set: Option<WlSurface>,
+    pub pointer_shape: Option<(WlSurface, (i32, i32))>,
     pub seat: Seat<Self>,
 
     /// Smithay's 2D window bookkeeping. We do not use its 2D *rendering*, but its mapping,
@@ -509,6 +516,8 @@ impl Spatiand {
             data_device_state,
             dragging: false,
             drag_icon: None,
+            pointer_set: None,
+            pointer_shape: None,
             seat,
             space: {
                 let mut space = Space::default();
@@ -1204,6 +1213,10 @@ impl Spatiand {
         self.tell_hands();
         use smithay::desktop::utils::send_frames_surface_tree;
         use smithay::wayland::seat::WaylandFocus;
+        // The pointer's own picture too: the X server puts no second one there before it is told.
+        if let Some(pointer) = &self.pointer_set {
+            send_frames_surface_tree(pointer, output, time, Some(std::time::Duration::ZERO), |_, _| Some(output.clone()));
+        }
         for window in self.space.elements() {
             window.send_frame(output, time, Some(std::time::Duration::ZERO), |_, _| {
                 Some(output.clone())
@@ -1232,6 +1245,15 @@ impl Spatiand {
                 });
             }
         }
+    }
+
+    /// The picture that is set for the pointer is another one, or has just been drawn.
+    fn look_at_pointer(&mut self) {
+        let shape = |surface: &WlSurface| {
+            let picture = pointer_picture::of(surface).filter(|picture| !picture.plain)?;
+            Some((surface.clone(), picture.hotspot))
+        };
+        self.pointer_shape = self.pointer_set.as_ref().and_then(shape);
     }
 
     /// Collect every `wp_presentation` feedback a client has committed and is waiting on.
@@ -1830,6 +1852,9 @@ impl CompositorHandler for Spatiand {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        if self.pointer_set.as_ref() == Some(surface) {
+            self.look_at_pointer();
+        }
 
         // A sync subsurface's commit is not applied until its parent commits, so there is
         // nothing to do for it yet.
@@ -2683,10 +2708,16 @@ impl SeatHandler for Spatiand {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
-        // Not drawn -- the room has its own reticle -- but counted: a game that shows its
-        // cursor when the mouse moves has switched into a mode of its own. See `crate::cadence`.
+        // Counted: a game that shows its cursor when the mouse moves has switched into a mode of
+        // its own. See `crate::cadence`.
         self.cadence
             .cursor(!matches!(image, smithay::input::pointer::CursorImageStatus::Hidden));
+        // Hidden, the room's own reticle stays: what aims is the head or a hand, and is to be seen.
+        self.pointer_set = match image {
+            smithay::input::pointer::CursorImageStatus::Surface(surface) => Some(surface),
+            _ => None,
+        };
+        self.look_at_pointer();
     }
 }
 
@@ -3156,6 +3187,8 @@ pub(crate) mod away_tests {
         /// window with (`xdg_activation_v1`).
         pub(crate) entered: Option<u32>,
         pub(crate) token_to_call: Option<String>,
+        /// The serial its pointer came to its window with.
+        pub(crate) pointed: Option<u32>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -3233,12 +3266,16 @@ pub(crate) mod away_tests {
 
         /// A picture of `w` by `h` pixels.
         pub(crate) fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
+            self.draw_these(surface, (w, h), &vec![0; (w * h * 4) as usize], wl_shm::Format::Xrgb8888);
+        }
+
+        /// A picture of these.
+        pub(crate) fn draw_these(&self, surface: &wl_surface::WlSurface, (w, h): (i32, i32), pixels: &[u8], format: wl_shm::Format) {
             let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
             let file = Self::memory();
-            let bytes = w * h * 4;
-            file.set_len(bytes as u64).expect("the picture's memory");
-            let pool = shm.create_pool(file.as_fd(), bytes, &self.queue.handle(), ());
-            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &self.queue.handle(), ());
+            std::os::unix::fs::FileExt::write_all_at(&file, pixels, 0).expect("the picture's memory");
+            let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &self.queue.handle(), ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, format, &self.queue.handle(), ());
             surface.attach(Some(&buffer), 0, 0);
             surface.damage_buffer(0, 0, w, h);
             surface.commit();
@@ -4050,7 +4087,7 @@ mod client_tests {
     //! What a client may do to the room, and what the room does for it: a room of this process's
     //! own and clients of it (`away_tests`' room and client).
     use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
-    use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_seat, wl_surface};
+    use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_surface};
     use spatiand_voice::Field;
     use wayland_protocols::wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
@@ -4167,6 +4204,55 @@ mod client_tests {
         room.state.focus_window(&front);
         turn(&mut room, &mut other);
         assert_eq!(crate::dictate::field_of(&room.state, false), Field::Text);
+    }
+
+    impl wayland_client::Dispatch<wl_pointer::WlPointer, ()> for Seen {
+        fn event(seen: &mut Seen, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Seen>) {
+            if let wl_pointer::Event::Enter { serial, .. } = event {
+                seen.pointed = Some(serial);
+            }
+        }
+    }
+
+    /// **The pointer looks as the application under it has it**: an I-beam over its text. Where it shows an arrow or none, and
+    /// once the pointer has gone from it, the room's own is there.
+    #[test]
+    fn an_applications_own_pointer_stands_for_the_rooms() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let qh = client.queue.handle();
+        let pointer = client.bind::<wl_seat::WlSeat>("wl_seat", 5).get_pointer(&qh, ());
+        turn(&mut room, &mut client);
+        let points_at = |room: &mut Room, window: Option<&smithay::desktop::Window>| {
+            let on = window.and_then(smithay::wayland::seat::WaylandFocus::wl_surface).map(|surface| (surface.into_owned(), (0.0, 0.0).into()));
+            let event = smithay::input::pointer::MotionEvent { location: (1.0, 1.0).into(), serial: smithay::utils::SERIAL_COUNTER.next_serial(), time: 1 };
+            room.state.seat.get_pointer().expect("a pointer").motion(&mut room.state, on, &event);
+        };
+        points_at(&mut room, Some(&window));
+        turn(&mut room, &mut client);
+        let entered = client.seen.pointed.expect("the pointer is on its window");
+        let picture = client.bind::<wl_compositor::WlCompositor>("wl_compositor", 4).create_surface(&qh, ());
+        let looks = |room: &mut Room, client: &mut Client| {
+            turn(room, client);
+            room.state.pointer_shape.as_ref().map(|(_, hotspot)| *hotspot)
+        };
+        pointer.set_cursor(entered, Some(&picture), 3, 4);
+        assert_eq!(looks(&mut room, &mut client), None, "there is nothing on it yet");
+        client.draw_sized(&picture, 9, 20);
+        assert_eq!(looks(&mut room, &mut client), Some((3, 4)));
+        // The arrow: of all there is to say of a place, that there is nothing to say of it.
+        let super::pointer_picture::Picture { size: (w, h), pixels: arrow, .. } = super::pointer_picture::of_the_x_server();
+        client.draw_these(&picture, (w as i32, h as i32), &arrow, wl_shm::Format::Argb8888);
+        assert_eq!(looks(&mut room, &mut client), None, "an arrow");
+        client.draw_sized(&picture, 9, 20);
+        assert!(looks(&mut room, &mut client).is_some());
+        pointer.set_cursor(entered, None, 0, 0);
+        assert_eq!(looks(&mut room, &mut client), None, "hidden, as by a film");
+        pointer.set_cursor(entered, Some(&picture), 3, 4);
+        assert!(looks(&mut room, &mut client).is_some());
+        points_at(&mut room, None);
+        assert_eq!(looks(&mut room, &mut client), None, "the pointer is on no window");
     }
 
     #[test]

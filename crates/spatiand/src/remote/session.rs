@@ -484,7 +484,7 @@ async fn serve(
         // way as the connection died, or still waited here, is then opened there, and not nowhere.
         say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some(), says_had: true });
         // And that a menu its window is too small for may hang past the edge (`Part` below).
-        say(&out, ClientMessage::Reads { beside: true });
+        say(&out, ClientMessage::Reads { beside: true, shapes: true });
         // Spatiand's applications' settings, the same here and there: what this machine has,
         // said at once; a host that knows of it answers, one that does not ignores it. The room's one
         // list of them, which the side links have too ([`super::side`]), and not on this thread.
@@ -737,6 +737,7 @@ async fn serve(
                                     );
                                     client.set_cursor_drawn(window.0, drawn);
                                 }
+                                HostMessage::Cursor { width, height, hotspot, pixels } => client.set_cursor((width, height), hotspot, &pixels),
                                 HostMessage::Catalog { apps } => {
                                     log::info!("remote: {} application(s) offered", apps.len());
                                     for a in &apps {

@@ -519,7 +519,7 @@ pub(crate) mod played {
     use smithay::reexports::wayland_server::Display;
     use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
     use wayland_protocols::wp::pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1};
     use wayland_protocols::wp::relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1};
@@ -551,6 +551,9 @@ pub(crate) mod played {
         told: Vec<(i32, i32, Vec<xdg_toplevel::State>)>,
         /// Where its menus were told to be: from their window's corner, and how large.
         placed: Vec<(i32, i32, i32, i32)>,
+        /// The latest entering of the pointer, which a picture for it is set by; and how often it was told to draw it again.
+        entered: u32,
+        drawn_again: u32,
     }
 
     pub struct Client {
@@ -560,6 +563,8 @@ pub(crate) mod played {
         queue: EventQueue<Seen>,
         registry: wl_registry::WlRegistry,
         seen: Seen,
+        /// What it has the pointer's picture on.
+        pointer: Option<wl_surface::WlSurface>,
     }
 
     impl Played {
@@ -569,7 +574,7 @@ pub(crate) mod played {
             let connection = Connection::from_socket(client).expect("a connection");
             let queue = connection.new_event_queue();
             let registry = connection.display().get_registry(&queue.handle(), ());
-            let mut client = Client { id, connection, queue, registry, seen: Seen::default() };
+            let mut client = Client { id, connection, queue, registry, seen: Seen::default(), pointer: None };
             self.turn(&mut client);
             client
         }
@@ -655,6 +660,23 @@ pub(crate) mod played {
             (told, menu)
         }
 
+        /// The pointer over its windows is a picture of this size, all of it black, and points with the fourth of its fifth
+        /// row; or there is none.
+        pub fn points_with(&mut self, client: &mut Client, pointer: &wl_pointer::WlPointer, size: Option<(i32, i32)>) {
+            let qh = client.queue.handle();
+            let surface = match client.pointer.take() {
+                Some(surface) => surface,
+                None => client.bind::<wl_compositor::WlCompositor>("wl_compositor", 4).create_surface(&qh, ()),
+            };
+            client.pointer = Some(surface.clone());
+            pointer.set_cursor(client.seen.entered, size.map(|_| &surface), 3, 4);
+            if let Some((width, height)) = size {
+                surface.frame(&qh, ());
+                self.drawn_in(client, &surface, width, height);
+            }
+            self.turn(client);
+        }
+
         /// A picture of this size in it.
         pub fn drawn(&mut self, client: &mut Client, shown: &Shown, width: i32, height: i32) {
             self.drawn_in(client, &shown.surface, width, height);
@@ -729,6 +751,11 @@ pub(crate) mod played {
             (std::mem::take(&mut self.seen.places), std::mem::take(&mut self.seen.moved))
         }
 
+        /// How often it was told to draw the pointer again since this was last asked.
+        pub fn drawn_again(&mut self) -> u32 {
+            std::mem::take(&mut self.seen.drawn_again)
+        }
+
         /// What its windows were told to be since this was last asked.
         pub fn told(&mut self) -> Vec<(i32, i32, Vec<xdg_toplevel::State>)> {
             std::mem::take(&mut self.seen.told)
@@ -778,9 +805,18 @@ pub(crate) mod played {
             if let wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } = event {
                 seen.places.push((surface_x, surface_y));
             }
+            if let wl_pointer::Event::Enter { serial, .. } = event {
+                seen.entered = serial;
+            }
             if let wl_pointer::Event::AxisDiscrete { discrete, .. } = event {
                 seen.notches.push(discrete);
             }
+        }
+    }
+
+    impl Dispatch<wl_callback::WlCallback, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            seen.drawn_again += 1;
         }
     }
 

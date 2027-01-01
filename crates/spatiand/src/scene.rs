@@ -475,6 +475,8 @@ pub struct Scene {
     /// An application's own eye views standing in for the environment this frame. Drawn in
     /// the sky's place, and wins over it. See `set_projection`.
     projection: Option<ProjectionOverride>,
+    /// How the application under the pointer has it look this frame. See `set_pointer_shape`.
+    pointer_shape: Option<Shape>,
     white: u32,
     reticle: u32,
     /// A double-headed arrow, turned in the plane to suit whichever edge is under the pointer.
@@ -940,6 +942,7 @@ impl Scene {
             sky_source: sky_image.source,
             sky_override: None,
             projection: None,
+            pointer_shape: None,
             white,
             reticle,
             reticle_left,
@@ -1178,6 +1181,11 @@ impl Scene {
     /// stops drawing or gives the room up must not leave the buddy inside its last picture.
     pub fn set_projection(&mut self, projection: Option<ProjectionOverride>) {
         self.projection = projection;
+    }
+
+    /// Draw the pointer on this ray as the application it is on has it, or draw it as the room's own. Set every frame.
+    pub fn set_pointer_shape(&mut self, shape: Option<Shape>) {
+        self.pointer_shape = shape;
     }
 
     /// Draw the environment behind everything else.
@@ -4065,6 +4073,17 @@ impl Scene {
         // the view will do, and world up is the one that keeps it steady.
         let right = Vec3::Z.cross(to_eye).normalize_or(Vec3::Y);
         let up = to_eye.cross(right).normalize_or(Vec3::Z);
+        // An application's own, as large as in its window (48 pixels a degree, as `draw_dragged`) and half as much again,
+        // to be found as easily as the reticle; what is dragged, which is in it too, no larger than that shows it.
+        if let Some(shape) = self.pointer_shape.filter(|shape| cursor == Cursor::Point && shape.ray == *ray) {
+            let (w, h) = (shape.size.0 as f32, shape.size.1 as f32);
+            let degrees = (1.5 / 48.0f32).min(6.0 / w.max(h));
+            let px = 2.0 * distance * (degrees * 0.5).to_radians().tan();
+            let centre = point + right * ((w * 0.5 - shape.hotspot.0 as f32) * px) - up * ((h * 0.5 - shape.hotspot.1 as f32) * px);
+            let model = Mat4::from_cols((right * w * px).extend(0.0), (up * h * px).extend(0.0), to_eye.extend(0.0), centre.extend(1.0));
+            self.quads.draw_rect(gl, shape.texture, &(eye.view_projection() * model), [1.0, 1.0, 1.0, fade], [0.0, 1.0, 0.0, 1.0]);
+            return;
+        }
         // A resize arrow is turned within that basis to lie along the edge it will drag, and
         // is drawn a little larger -- it has to say which way as well as where, and a shape
         // the size of the aiming reticle cannot show an angle.
@@ -5805,16 +5824,47 @@ pub fn projection_surface(
     None
 }
 
+/// How an application has the pointer look over it, on the GPU: [`Scene::set_pointer_shape`].
+#[derive(Debug, Clone, Copy)]
+pub struct Shape {
+    texture: u32,
+    size: (u32, u32),
+    /// The point of it that points, in its pixels.
+    hotspot: (i32, i32),
+    /// The ray that moved the pointer there: of two that are aimed, only that one's looks so.
+    ray: Ray,
+}
+
+/// The shape that the application under the pointer has set for it (`Spatiand::pointer_shape`).
+pub fn pointer_shape(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    state: &crate::state::Spatiand,
+    pointers: &crate::pointer::PointerState,
+) -> Option<Shape> {
+    let (surface, hotspot) = state.pointer_shape.as_ref()?;
+    let (ray, _) = pointers.last_aim?;
+    let (texture, size) = small_picture(renderer, surface)?;
+    Some(Shape { texture, size, hotspot: *hotspot, ray })
+}
+
 /// The picture an application gave with what it is dragging ([`Scene::draw_dragged`]), on the
 /// GPU, and its size in pixels. Imported each frame, as a window's is.
 pub fn dragged_picture(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     state: &crate::state::Spatiand,
 ) -> Option<(u32, (u32, u32))> {
+    small_picture(renderer, state.drag_icon.as_ref()?)
+}
+
+/// What is on a surface that is no window's.
+fn small_picture(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<(u32, (u32, u32))> {
     use smithay::backend::renderer::utils::{import_surface_tree, with_renderer_surface_state};
     use smithay::backend::renderer::{Renderer, Texture};
     use smithay::reexports::wayland_server::Resource;
-    let surface = state.drag_icon.as_ref().filter(|s| s.is_alive())?.clone();
+    let surface = Some(surface).filter(|s| s.is_alive())?.clone();
     import_surface_tree(renderer, &surface).ok()?;
     let context = renderer.context_id();
     let (texture, size) = with_renderer_surface_state(&surface, |st| {
