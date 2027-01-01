@@ -497,11 +497,20 @@ pub fn unescape(text: &str) -> Vec<u8> {
     out
 }
 
-/// A moment as an info file writes it: `YYYY-MM-DDThh:mm:ss`, this machine's local time.
+/// A moment as an info file writes it: `YYYY-MM-DDThh:mm:ss`, this machine's local time as its zone is
+/// now (`tzset`: glibc's `localtime_r` reads the zone once, and `mktime`, which [`parse_stamp`] reads
+/// it back with, each time: written in the one and read in the other, it was hours off).
 pub fn stamp(seconds: i64) -> String {
     let t = seconds as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    extern "C" {
+        // (Of every C library here; this version of the libc crate does not have it.)
+        fn tzset();
+    }
+    unsafe {
+        tzset();
+        libc::localtime_r(&t, &mut tm)
+    };
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
@@ -904,6 +913,28 @@ pub fn empty() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The zone is this machine's as it is now, not as it was when the program began** (glibc's
+    /// `localtime_r` reads it once). In a process of its own: a process has one zone, and the other
+    /// tests are in this one.
+    #[test]
+    fn a_zone_changed_while_the_program_runs_is_the_one_it_says() {
+        if std::env::var_os("SPATIAND_TEST_ZONE").is_none() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["trash::tests::a_zone_changed_while_the_program_runs_is_the_one_it_says", "--exact"])
+                .env("SPATIAND_TEST_ZONE", "1")
+                .env("TZ", "JKT-7")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        assert_eq!(stamp(1_793_191_200), "2026-10-28T19:40:00");
+        std::env::set_var("TZ", "XYZ-12");
+        assert_eq!(stamp(1_793_191_200), "2026-10-29T00:40:00");
+        assert_eq!(parse_stamp(&stamp(1_793_191_200)), Some(1_793_191_200));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("spatishelf-trash-{name}-{}", std::process::id()));

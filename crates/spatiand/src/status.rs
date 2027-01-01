@@ -19,15 +19,26 @@ use spatiand_track::AnchorShown;
 ///
 /// Uses `localtime_r` rather than a date-time crate: this needs the hours and minutes in the
 /// buddy's own timezone and nothing else, and that is one libc call the project already links.
+///
+/// `tzset` first: glibc's `localtime_r` reads the zone once, and a machine taken to another country,
+/// its zone set there, showed the old one's hours until the room was started again. With nothing
+/// changed it looks at one file's time.
 pub fn clock() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as libc::time_t)
         .unwrap_or(0);
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    extern "C" {
+        // (Of every C library here; this version of the libc crate does not have it.)
+        fn tzset();
+    }
     // localtime_r is the thread-safe form; the plain one hands back a shared static that any
     // other caller can overwrite between the call and reading it.
-    let ok = unsafe { !libc::localtime_r(&now, &mut tm).is_null() };
+    let ok = unsafe {
+        tzset();
+        !libc::localtime_r(&now, &mut tm).is_null()
+    };
     if !ok {
         return "--:--".into();
     }
@@ -280,6 +291,33 @@ pub fn apart(shown: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The zone is this machine's as it is now, not as it was when the program began** (glibc's
+    /// `localtime_r` reads it once). In a process of its own: a process has one zone, and the other
+    /// tests are in this one.
+    #[test]
+    fn a_zone_changed_while_the_program_runs_is_the_one_it_says() {
+        if std::env::var_os("SPATIAND_TEST_ZONE").is_none() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["status::tests::a_zone_changed_while_the_program_runs_is_the_one_it_says", "--exact"])
+                .env("SPATIAND_TEST_ZONE", "1")
+                .env("TZ", "JKT-7")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let minutes = || {
+            let shown = clock();
+            shown[..2].parse::<i64>().unwrap() * 60 + shown[3..].parse::<i64>().unwrap()
+        };
+        let here = minutes();
+        std::env::set_var("TZ", "XYZ-12");
+        // Five hours on, and a minute where it turned meanwhile.
+        let on = (minutes() - here).rem_euclid(24 * 60);
+        assert!((300..=301).contains(&on), "{on} minutes on");
+    }
 
     #[test]
     fn the_clock_is_always_five_characters() {

@@ -332,11 +332,20 @@ pub fn size(bytes: u64) -> String {
 
 /// A moment moved to this machine's own clock: what [`when`] is to be given, which reads its
 /// seconds as the hours of a day (given as they are, the hours were Greenwich's: "Today 09:52"
-/// for a file made at 16:52 in Jakarta).
+/// for a file made at 16:52 in Jakarta). In the zone it has now (`tzset`: glibc's `localtime_r` reads
+/// the zone once, and one changed since the program began was not seen).
 pub fn local(seconds: i64) -> i64 {
     let t = seconds as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+    extern "C" {
+        // (Of every C library here; this version of the libc crate does not have it.)
+        fn tzset();
+    }
+    let none = unsafe {
+        tzset();
+        libc::localtime_r(&t, &mut tm).is_null()
+    };
+    if none {
         return seconds;
     }
     seconds + tm.tm_gmtoff as i64
@@ -370,6 +379,27 @@ pub fn when(seconds: Option<i64>, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The zone is this machine's as it is now, not as it was when the program began** (glibc's
+    /// `localtime_r` reads it once). In a process of its own: a process has one zone, and the other
+    /// tests are in this one.
+    #[test]
+    fn a_zone_changed_while_the_program_runs_is_the_one_it_says() {
+        if std::env::var_os("SPATIAND_TEST_ZONE").is_none() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["ui::look::tests::a_zone_changed_while_the_program_runs_is_the_one_it_says", "--exact"])
+                .env("SPATIAND_TEST_ZONE", "1")
+                .env("TZ", "JKT-7")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        assert_eq!(local(1_793_191_200), 1_793_191_200 + 7 * 3600);
+        std::env::set_var("TZ", "XYZ-12");
+        assert_eq!(local(1_793_191_200), 1_793_191_200 + 12 * 3600);
+    }
 
     fn shape(hint: &str) -> Vec<Vec<String>> {
         said(hint).into_iter().map(|g| g.into_iter().map(|s| match s { Said::Key(k) => format!("[{k}]"), Said::Words(w) => w.to_string() }).collect()).collect()
