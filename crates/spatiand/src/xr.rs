@@ -208,6 +208,9 @@ struct Pending {
     /// What the surface said hangs beside its window since the last commit (`set_beside`):
     /// rectangles in its own coordinates, none for nothing. Not in `XrState` either.
     beside: Option<Vec<(i32, i32, i32, i32)>>,
+    /// What the surface said its sound is handed over as since the last commit (`set_sound_key`):
+    /// a name, or none. Kept apart as well: it is wanted once, when the window arrives.
+    sound_key: Option<Option<String>>,
 }
 
 /// What a surface said about being the inside of a place since its last commit, taken: the
@@ -255,7 +258,8 @@ pub fn says_beside(surface: &WlSurface) -> bool {
     with_states(surface, |states| states.data_map.get::<Beside>().is_some())
 }
 
-/// The name a surface's sound is handed to the session with (`set_sound_key`).
+/// The name a surface's sound is handed to the session with (`set_sound_key`), as committed.
+#[derive(Default)]
 struct SoundKey(Mutex<Option<String>>);
 
 /// What a surface said its sound is handed over as, if it said.
@@ -282,7 +286,7 @@ pub fn state_of(surface: &WlSurface) -> XrState {
 /// Called from the compositor's commit handler, which is what makes every request here
 /// double-buffered in the ordinary Wayland way: a client that changes layout and attaches a
 /// buffer in one go gets both at the same frame, and never a frame of one without the other.
-pub fn commit(surface: &WlSurface, object: &spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
+pub fn commit(state: &mut Spatiand, surface: &WlSurface, object: &spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
     let Some(pending) = object.data::<Mutex<Pending>>() else {
         return;
     };
@@ -290,6 +294,7 @@ pub fn commit(surface: &WlSurface, object: &spatiand_xr_surface_v1::SpatiandXrSu
         return;
     };
     let beside = pending.beside.take();
+    let sound_key = pending.sound_key.take();
     with_states(surface, |states| {
         // What hangs beside its window, with the picture and the geometry it was said for.
         if let Some(beside) = beside {
@@ -297,6 +302,14 @@ pub fn commit(surface: &WlSurface, object: &spatiand_xr_surface_v1::SpatiandXrSu
             if let Some(held) = states.data_map.get::<Beside>() {
                 if let Ok(mut held) = held.0.lock() {
                     *held = beside;
+                }
+            }
+        }
+        if let Some(key) = sound_key {
+            states.data_map.insert_if_missing_threadsafe(SoundKey::default);
+            if let Some(held) = states.data_map.get::<SoundKey>() {
+                if let Ok(mut held) = held.0.lock() {
+                    *held = key;
                 }
             }
         }
@@ -313,6 +326,11 @@ pub fn commit(surface: &WlSurface, object: &spatiand_xr_surface_v1::SpatiandXrSu
             }
         }
     });
+    // Leaving the sky for something else gives it back, as it is left.
+    if !pending.next.is_environment() && state.sky_owner.as_ref() == Some(surface) {
+        state.sky_owner = None;
+        log::info!("the environment is free again; its application left it");
+    }
 }
 
 /// Hand a pinch to the surface if it takes them: `false` when it does not, and the window is
@@ -585,6 +603,7 @@ impl Dispatch<SpatiandXrV1, ()> for Spatiand {
                         next: XrState::default(),
                         embedded: None,
                         beside: None,
+                        sound_key: None,
                     }),
                 );
                 state.xr_surfaces.push((surface, object));
@@ -723,13 +742,14 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, Mutex<Pending>> for S
                     // The environment is exclusive: there is one room and it can only be one
                     // thing. Claimed here rather than on commit, because two clients asking
                     // in the same frame must get different answers and a commit is too late
-                    // to be one of them.
+                    // to be one of them. (Given back on commit, as any state: what is drawn is the
+                    // room until then. But one that has asked to leave refuses nobody.)
                     // A projection is the room just as a panorama is -- the application's own
                     // eye views instead of a picture wrapped round -- so it shares the one claim.
                     if matches!(wanted, Layer::Equirect180 | Layer::Equirect360 | Layer::Projection) {
                         release_dead_sky(state);
                         match (&state.sky_owner, &surface) {
-                            (Some(owner), Some(mine)) if owner != mine => {
+                            (Some(owner), Some(mine)) if owner != mine && !leaves_sky(state, owner) => {
                                 refused =
                                     Some("another application is already the environment".into());
                             }
@@ -751,12 +771,6 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, Mutex<Pending>> for S
                                 state.sky_owner = Some(mine.clone());
                             }
                             (_, None) => {}
-                        }
-                    } else if let (Some(owner), Some(mine)) = (&state.sky_owner, &surface) {
-                        // Leaving the sky for something else gives it back.
-                        if owner == mine {
-                            state.sky_owner = None;
-                            log::info!("the environment is free again; its application left it");
                         }
                     }
                 }
@@ -810,16 +824,7 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, Mutex<Pending>> for S
                 pending.next.media_keys = enable != 0;
             }
             spatiand_xr_surface_v1::Request::SetSoundKey { key } => {
-                // Kept on the surface, not with the rest: a name is not something to copy
-                // with every frame's state, and it is wanted once, when the window arrives.
-                if let Some(surface) = pending.surface.as_ref() {
-                    with_states(surface, |states| {
-                        states.data_map.insert_if_missing_threadsafe(|| SoundKey(Mutex::new(None)));
-                        if let Some(held) = states.data_map.get::<SoundKey>() {
-                            *held.0.lock().unwrap() = (!key.is_empty()).then_some(key);
-                        }
-                    });
-                }
+                pending.sound_key = Some((!key.is_empty()).then_some(key));
             }
             spatiand_xr_surface_v1::Request::SetFramePose { token, x, y, z, w } => {
                 let q = [x, y, z, w].map(|c| c as f32 / 1e6);
@@ -1003,6 +1008,47 @@ fn release_dead_sky(state: &mut Spatiand) {
     if state.sky_owner.as_ref().is_some_and(|owner| !owner.is_alive()) {
         log::info!("the environment was still claimed by a surface that has gone; releasing it");
         state.sky_owner = None;
+    }
+}
+
+/// Whether the surface that is the environment has asked to be something else with its next commit.
+fn leaves_sky(state: &Spatiand, owner: &WlSurface) -> bool {
+    state
+        .xr_surfaces
+        .iter()
+        .find(|(surface, _)| surface == owner)
+        .and_then(|(_, object)| object.data::<Mutex<Pending>>()?.lock().ok().map(|pending| !pending.next.is_environment()))
+        .unwrap_or(false)
+}
+
+/// A window has gone: the room is free again if it was that, **also when its surface is kept** --
+/// Chromium hides a window so. The claim stayed with a surface that was nowhere, and no other
+/// application could be the room for as long as that one ran.
+///
+/// A surface made a window again is an ordinary one until it asks, and its application is told that
+/// it is (`layer_lost`), or it would lay itself out for a room it is not.
+pub fn window_gone(state: &mut Spatiand, surface: &WlSurface) {
+    if state.sky_owner.as_ref() != Some(surface) {
+        return;
+    }
+    state.sky_owner = None;
+    log::info!("the environment is free again; its window has gone");
+    with_states(surface, |states| {
+        if let Some(mut applied) = states.data_map.get::<Applied>().and_then(|a| a.0.lock().ok()) {
+            applied.layer = Layer::Window;
+        }
+    });
+    let Some(object) = state.xr_surfaces.iter().find(|(s, _)| s == surface).map(|(_, object)| object) else { return };
+    let Some(mut pending) = object.data::<Mutex<Pending>>().and_then(|pending| pending.lock().ok()) else { return };
+    let lost = match std::mem::take(&mut pending.next.layer) {
+        Layer::Projection => WireLayer::Projection,
+        Layer::Equirect180 => WireLayer::Equirect180,
+        Layer::Equirect360 => WireLayer::Equirect360,
+        // Left already, with a commit that will not come.
+        Layer::Window | Layer::HeadLocked => return,
+    };
+    if object.is_alive() {
+        object.layer_lost(lost);
     }
 }
 
@@ -1241,5 +1287,138 @@ mod tests {
     fn a_source_past_the_edge_is_clamped_rather_than_sampled() {
         let r = crop_rect((-10.0, 0.0, 500.0, 200.0), (400.0, 200.0));
         assert_eq!(r, [0.0, 1.0, 0.0, 1.0]);
+    }
+}
+
+/// What a client says of its surface, in a room of this process's own (`state::away_tests`).
+#[cfg(test)]
+mod said_tests {
+    use super::{sound_key_of, state_of, Layer};
+    use crate::state::away_tests::{newest, room, shown_window, turn, Client, Room};
+    use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+    use spatiand_proto::client::spatiand_xr_surface_v1::{Layer as Wire, SpatiandXrSurfaceV1};
+    use spatiand_proto::client::spatiand_xr_v1::SpatiandXrV1;
+    use wayland_client::protocol::wl_surface;
+
+    fn extended(client: &Client, surface: &wl_surface::WlSurface) -> SpatiandXrSurfaceV1 {
+        client.bind::<SpatiandXrV1>("spatiand_xr_v1", 13).get_xr_surface(surface, &client.queue.handle(), ())
+    }
+
+    fn of(window: &smithay::desktop::Window) -> WlSurface {
+        smithay::wayland::seat::WaylandFocus::wl_surface(window).expect("its surface").into_owned()
+    }
+
+    /// Another application asks to be the room: whether it was told no.
+    fn another_is_refused(room: &mut Room) -> bool {
+        let mut other = Client::new(room);
+        let (surface, _xdg, _toplevel, _window) = shown_window(room, &mut other, 6);
+        extended(&other, &surface).set_layer(Wire::Equirect360);
+        turn(room, &mut other);
+        let refused = other.seen.layers == [("refused", Wire::Equirect360)];
+        // It goes, and what it had with it.
+        drop(other);
+        let _ = room.display.dispatch_clients(&mut room.state);
+        refused
+    }
+
+    #[test]
+    fn a_sound_key_is_the_windows_from_its_next_commit() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let xr = extended(&client, &surface);
+        let here = of(&window);
+        xr.set_sound_key("one".into());
+        turn(&mut room, &mut client);
+        assert_eq!(sound_key_of(&here), None, "said, and not committed");
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(sound_key_of(&here).as_deref(), Some("one"));
+        // A commit that says nothing of it changes nothing of it; an empty one takes it back.
+        surface.commit();
+        xr.set_sound_key(String::new());
+        turn(&mut room, &mut client);
+        assert_eq!(sound_key_of(&here).as_deref(), Some("one"));
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(sound_key_of(&here), None);
+    }
+
+    #[test]
+    fn the_room_is_left_with_the_commit_that_leaves_it() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let xr = extended(&client, &surface);
+        let here = of(&window);
+        room.state.spawn_yaw = 1.0;
+        xr.set_layer(Wire::Equirect180);
+        turn(&mut room, &mut client);
+        assert!(another_is_refused(&mut room), "one answer for two who ask before either has committed");
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!((state_of(&here).layer, state_of(&here).sky_yaw_urad()), (Layer::Equirect180, 1_000_000));
+        // He has turned, and it thinks better of leaving before it has committed that: the film
+        // has been there all along, and stays where it is.
+        room.state.spawn_yaw = -1.0;
+        xr.set_layer(Wire::Window);
+        turn(&mut room, &mut client);
+        assert_eq!(state_of(&here).layer, Layer::Equirect180, "still the room");
+        xr.set_layer(Wire::Equirect360);
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!((state_of(&here).layer, state_of(&here).sky_yaw_urad()), (Layer::Equirect360, 1_000_000), "where it was");
+        assert!(another_is_refused(&mut room));
+        // One that has asked to leave stands in nobody's way, committed or not (SpatiMesh counts on
+        // it: a page's session over, and the next one's asked for before the window has gone).
+        xr.set_layer(Wire::Window);
+        turn(&mut room, &mut client);
+        assert!(!another_is_refused(&mut room));
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(state_of(&here).layer, Layer::Window);
+        assert!(room.state.sky_owner.is_none());
+        assert!(client.seen.layers.is_empty(), "nothing was refused it or taken from it: {:?}", client.seen.layers);
+    }
+
+    #[test]
+    fn a_window_that_has_gone_is_the_room_no_longer_though_its_surface_is_kept() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, xdg, toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let xr = extended(&client, &surface);
+        let here = of(&window);
+        xr.set_layer(Wire::Equirect360);
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert!(another_is_refused(&mut room));
+        // As Chromium hides a window.
+        toplevel.destroy();
+        xdg.destroy();
+        surface.attach(None, 0, 0);
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert!(!another_is_refused(&mut room), "the room is nobody's");
+        assert_eq!(client.seen.layers, [("lost", Wire::Equirect360)], "and it is told");
+        // The surface a window's again: a window, until it asks.
+        let wm = client.bind::<wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase>("xdg_wm_base", 6);
+        let xdg = wm.get_xdg_surface(&surface, &client.queue.handle(), ());
+        let _toplevel = xdg.get_toplevel(&client.queue.handle(), ());
+        surface.commit();
+        turn(&mut room, &mut client);
+        client.draw(&surface);
+        turn(&mut room, &mut client);
+        assert_eq!(of(&newest(&room)), here);
+        assert_eq!(state_of(&here).layer, Layer::Window);
+        xr.set_layer(Wire::Equirect360);
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(state_of(&here).layer, Layer::Equirect360);
+        assert!(another_is_refused(&mut room));
+        assert_eq!(client.seen.layers.len(), 1);
+        // And its surface gone before its window is.
+        surface.destroy();
+        turn(&mut room, &mut client);
+        assert!(!another_is_refused(&mut room));
     }
 }

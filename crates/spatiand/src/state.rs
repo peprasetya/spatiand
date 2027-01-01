@@ -1932,7 +1932,7 @@ impl CompositorHandler for Spatiand {
         // now, which is what makes every request in that protocol double-buffered like the
         // rest of a surface's state.
         if let Some(object) = self.xr_surfaces.iter().find(|(s, _)| s == surface).map(|(_, o)| o.clone()) {
-            crate::xr::commit(surface, &object);
+            crate::xr::commit(self, surface, &object);
             // A host's places take their new rectangles with its picture, and a window that
             // said a place's token goes inside it -- before its initial configure, below, so
             // that the first size it is offered is the place's.
@@ -2293,6 +2293,8 @@ impl XdgShellHandler for Spatiand {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         // Out of the place it was inside, and its own places' windows asked to close.
         crate::embed::gone(self, surface.wl_surface());
+        // The room no longer, if it was that, whatever becomes of its surface.
+        crate::xr::window_gone(self, surface.wl_surface());
         // Closed before it drew again: nothing is said of it.
         self.shown_again.retain(|(s, ..)| s != surface.wl_surface());
         // Resolve to an owned Window before touching `space` again: `elements()` holds an
@@ -3236,6 +3238,8 @@ pub(crate) mod away_tests {
         pub(crate) token_to_call: Option<String>,
         /// The serial its pointer came to its window with.
         pub(crate) pointed: Option<u32>,
+        /// The layers it was refused, and those it lost (`spatiand_xr_surface_v1`).
+        pub(crate) layers: Vec<(&'static str, spatiand_xr_surface_v1::Layer)>,
         /// How many of its frame callbacks have been answered.
         pub(crate) frames: u32,
     }
@@ -4220,7 +4224,16 @@ pub(crate) mod away_tests {
     wayland_client::delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
     wayland_client::delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
     wayland_client::delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
-    wayland_client::delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
+
+    impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, ()> for Seen {
+        fn event(seen: &mut Self, _: &spatiand_xr_surface_v1::SpatiandXrSurfaceV1, event: spatiand_xr_surface_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match event {
+                spatiand_xr_surface_v1::Event::LayerRefused { layer, .. } => seen.layers.extend(layer.into_result().ok().map(|layer| ("refused", layer))),
+                spatiand_xr_surface_v1::Event::LayerLost { layer } => seen.layers.extend(layer.into_result().ok().map(|layer| ("lost", layer))),
+                _ => {}
+            }
+        }
+    }
 
     impl Dispatch<spatiand_xr_embed_v1::SpatiandXrEmbedV1, ()> for Seen {
         fn event(seen: &mut Self, _: &spatiand_xr_embed_v1::SpatiandXrEmbedV1, event: spatiand_xr_embed_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
