@@ -37,6 +37,7 @@ pub fn release_everything(host: &mut Host, time_ms: u32) {
             );
         }
         pointer.frame(host);
+        crate::x_server::at_a_button(&host.seat);
     }
     // The next session's pointer comes in somewhere else, and that is no movement: a locked one, which is told of movement
     // alone, was told of one across the window, and a game's view was thrown round by it.
@@ -390,6 +391,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 },
             );
             pointer.frame(host);
+            crate::x_server::at_a_button(&host.seat);
         }
         Input::Scroll {
             horizontal,
@@ -399,6 +401,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 return;
             };
             under_the_pointer_again(host, window, &target, &surface, time_ms);
+            crate::x_server::before_a_scroll(&host.seat.clone(), host, time_ms);
             // And in notches, 15 each, as the room says a wheel's to its own applications: X11 counts one from the
             // length alone at 10, and a wheel turned by three notches was five.
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Wheel);
@@ -421,6 +424,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 return;
             };
             under_the_pointer_again(host, window, &target, &surface, time_ms);
+            crate::x_server::before_a_scroll(&host.seat.clone(), host, time_ms);
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Finger);
             if horizontal != 0.0 {
                 frame = frame.value(Axis::Horizontal, horizontal);

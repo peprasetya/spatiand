@@ -495,6 +495,40 @@ mod tests {
         assert_eq!(played.host.x11_places.count(), 1);
     }
 
+    /// **Every notch of the wheel counts in an X11 application**, and the first one too where the pointer has just come, or has
+    /// just pressed something: what it said of the wheel before is forgotten then by GTK 3 and by Chromium.
+    #[test]
+    fn the_first_notch_of_a_wheel_counts_in_an_x11_application() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let mut played = played::a_host();
+        played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        let mut window = crate::x_server::counts::Counts::new(played.host.x_server.as_ref().expect("a server").number);
+        played.until("its window is here", |host| host.windows.first().is_some_and(|window| crate::state::surface_of(&window.window).is_some()));
+        let id = played.host.windows[0].id;
+        let mut all = 0.0;
+        let mut turns = |played: &mut played::Played, when: &str, first: &[spatiand_stream::Input], notches: u32| {
+            let notch = spatiand_stream::Input::Scroll { horizontal: 0.0, vertical: 15.0 };
+            for input in first.iter().cloned().chain((0..notches).map(|_| notch.clone())) {
+                crate::input::apply(&mut played.host, id, input, 0);
+            }
+            all += notches as f64;
+            played.until(when, |_| window.read() == all);
+            window.told
+        };
+        let comes = spatiand_stream::Input::Motion { x: 30.0, y: 40.0 };
+        let moves = spatiand_stream::Input::Motion { x: 32.0, y: 41.0 };
+        let button = |pressed| spatiand_stream::Input::Button { button: 0x110, pressed };
+        let told = turns(&mut played, "three notches as the pointer has come", &[comes.clone()], 3);
+        // It is told where to count from once, and not in the midst of a scroll, whose end that would be.
+        assert_eq!(told, 4);
+        assert_eq!(turns(&mut played, "one more where it is, and one as it has moved", &[moves], 2), 6);
+        turns(&mut played, "one after a press", &[button(true), button(false)], 1);
+        turns(&mut played, "and as it comes again", &[spatiand_stream::Input::Leave, comes], 1);
+    }
+
     /// An application that speaks X11 alone, with a window: for as long as this is there.
     fn a_program(number: u32) -> UnixStream {
         a_program_of(number).0

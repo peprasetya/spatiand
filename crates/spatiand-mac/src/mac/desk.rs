@@ -467,6 +467,7 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                 let button_state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
                 pointer.button(state, &ButtonEvent { button, state: button_state, serial: SERIAL_COUNTER.next_serial(), time: time() });
                 pointer.frame(state);
+                crate::x_server::at_a_button(&state.seat);
             }
             Input::Scroll(id, dx, dy, wheel) => {
                 let Some(on) = surface(desk, id) else { continue };
@@ -482,6 +483,7 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                 }
                 pointer_back(state, desk, id, time());
                 let Some(pointer) = state.seat.get_pointer() else { continue };
+                crate::x_server::before_a_scroll(&state.seat.clone(), state, time());
                 let mut frame = AxisFrame::new(time()).source(if wheel { AxisSource::Wheel } else { AxisSource::Finger });
                 if dx != 0.0 {
                     frame = frame.value(Axis::Horizontal, dx);

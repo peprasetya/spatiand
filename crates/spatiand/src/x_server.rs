@@ -4,10 +4,12 @@
 //! The room and the host each have one, and this is the one file of both (`spatiand-host` compiles it by
 //! its path). What each does with the windows is its own: the `xwayland.rs` of either.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use smithay::backend::input::KeyState;
+use smithay::backend::input::{Axis, KeyState};
 use smithay::input::keyboard::KeysymHandle;
+use smithay::input::pointer::AxisFrame;
 use smithay::input::{Seat, SeatHandler};
 use smithay::output::Output;
 use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
@@ -224,6 +226,110 @@ pub fn tell_size_anew(window: &X11Surface, screen: &Output) {
     for size in [(size.w, size.h + 1).into(), size] {
         if let Err(e) = window.configure(Rectangle::new(loc, size)) {
             log::warn!("could not say an X11 window's size anew: {e}");
+        }
+    }
+}
+
+/// The coming of the pointer that an X11 application has last been told for where the wheel is, kept with the seat.
+#[derive(Default)]
+struct Wheel(Mutex<Option<Serial>>);
+
+/// **The first notch of a wheel counts in an X11 application too**: to be called before each scroll. X says how far a wheel has
+/// turned in all. GTK 3 and Chromium forget what it said last as the pointer comes to their window, and GTK 3 as a button goes down
+/// or up there; the next turn told them only where to count from, and nothing scrolled. So they are told that first, by the end
+/// of a scroll that never began: once for each coming, since in the midst of a scroll it would be its end.
+///
+/// A WORKAROUND, for those two, which are the place to cure it: they can ask the X server where the wheel is, as Qt does.
+pub fn before_a_scroll<D>(seat: &Seat<D>, state: &mut D, time: u32)
+where
+    D: SeatHandler + 'static,
+    D::PointerFocus: WaylandFocus,
+{
+    let Some(pointer) = seat.get_pointer() else { return };
+    let its = pointer.current_focus().and_then(|focus| focus.wl_surface()?.client());
+    if !its.is_some_and(|client| is_one(&client)) {
+        return;
+    }
+    let came = pointer.last_enter();
+    let Wheel(told) = seat.user_data().get_or_insert_threadsafe(Wheel::default);
+    if std::mem::replace(&mut *told.lock().unwrap(), came) != came {
+        pointer.axis(state, AxisFrame::new(time).stop(Axis::Horizontal).stop(Axis::Vertical));
+        pointer.frame(state);
+    }
+}
+
+/// And at each button that goes down or up.
+pub fn at_a_button<D: SeatHandler + 'static>(seat: &Seat<D>) {
+    if let Some(Wheel(told)) = seat.user_data().get() {
+        *told.lock().unwrap() = None;
+    }
+}
+
+/// A window of an X11 application that counts the wheel's notches as GTK 3 and Chromium do: for the tests of the room and of the
+/// host.
+#[cfg(all(test, target_os = "linux"))]
+pub mod counts {
+    use std::io::IoSlice;
+
+    use smithay::reexports::x11rb::connection::{Connection as _, RequestConnection as _};
+    use smithay::reexports::x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, GetSelectionOwnerReply, WindowClass};
+    use smithay::reexports::x11rb::protocol::Event;
+    use smithay::reexports::x11rb::rust_connection::RustConnection;
+
+    pub struct Counts {
+        x: RustConnection,
+        /// How far the wheel had turned in all when X last said so: not known where the pointer has come since, or a button has
+        /// gone down or up.
+        last: Option<f64>,
+        /// The notches down that it has made of that.
+        pub notches: f64,
+        /// How often it was told of the wheel.
+        pub told: u32,
+    }
+
+    impl Counts {
+        pub fn new(number: u32) -> Counts {
+            let (x, _) = RustConnection::connect(Some(&format!(":{number}"))).expect("the X server");
+            let (window, root) = (x.generate_id().unwrap(), x.setup().roots[0].root);
+            x.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+            let input = x.extension_information("XInputExtension").unwrap().expect("the extension").major_opcode;
+            // XIQueryVersion: it knows 2.2. (Its answer is as long as any other, and is not looked at.)
+            let knows = [input, 47, 2, 0, 2, 0, 2, 0];
+            x.send_request_with_reply::<GetSelectionOwnerReply>(&[IoSlice::new(&knows)], Vec::new()).unwrap().reply().unwrap();
+            // XISelectEvents, of every pointer: buttons, movement, and the pointer's coming.
+            let hears = [&[input, 46, 5, 0][..], &window.to_le_bytes(), &[1, 0, 0, 0, 1, 0, 1, 0], &(0b1111_0000u32).to_le_bytes()].concat();
+            x.send_request_without_reply(&[IoSlice::new(&hears)], Vec::new()).unwrap().check().unwrap();
+            x.map_window(window).unwrap();
+            x.flush().unwrap();
+            Counts { x, last: None, notches: 0.0, told: 0 }
+        }
+
+        /// What has come is counted.
+        pub fn read(&mut self) -> f64 {
+            while let Some(event) = self.x.poll_for_event().unwrap() {
+                // (XInput's own are not taken apart by this library as it is built here.)
+                let Event::Unknown(said) = event else { continue };
+                let short = |at: usize| u16::from_le_bytes([said[at], said[at + 1]]) as usize;
+                let long = |at: usize| u32::from_le_bytes(said[at..at + 4].try_into().unwrap());
+                match (short(8), long(56)) {
+                    // Movement: behind the buttons that are held is which of the pointer's four measures it gives, and then these.
+                    // The last of them is the wheel, up and down.
+                    (6, _) => {
+                        let which = 80 + 4 * short(48);
+                        if long(which) & 1 << 3 == 0 {
+                            continue;
+                        }
+                        let at = which + 4 * short(50) + 8 * (long(which) & 0b111).count_ones() as usize;
+                        let turned = long(at) as i32 as f64 + long(at + 4) as f64 / 2f64.powi(32);
+                        self.notches += self.last.replace(turned).map_or(0.0, |last| turned - last);
+                        self.told += 1;
+                    }
+                    // (A turn of the wheel is said as a press of a button as well, and marked as no real one: passed over.)
+                    (4 | 5, how) if how & 1 << 16 != 0 => {}
+                    _ => self.last = None,
+                }
+            }
+            self.notches
         }
     }
 }

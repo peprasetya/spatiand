@@ -704,7 +704,7 @@ mod tests {
             Turned { event_loop, display, runtime: Runtime { state, display_handle } }
         }
 
-        fn until(&mut self, what: &str, is: impl Fn(&Spatiand) -> bool) {
+        fn until(&mut self, what: &str, mut is: impl FnMut(&Spatiand) -> bool) {
             let end = Instant::now() + Duration::from_secs(20);
             while !is(&self.runtime.state) {
                 assert!(Instant::now() < end, "waited for in vain: {what}");
@@ -714,6 +714,17 @@ mod tests {
                 self.display.dispatch_clients(&mut self.runtime.state).expect("the room's dispatch");
                 self.display.flush_clients().expect("the room's events sent");
             }
+        }
+
+        /// The pointer is at a place in the first window.
+        fn points(&mut self) {
+            use smithay::wayland::seat::WaylandFocus;
+            let state = &mut self.runtime.state;
+            let focus = state.space.elements().next().and_then(|w| w.wl_surface()).map(|s| (s.into_owned(), (0.0, 0.0).into()));
+            let to = smithay::input::pointer::MotionEvent { location: (20.0, 20.0).into(), serial: smithay::utils::SERIAL_COUNTER.next_serial(), time: 1 };
+            let pointer = state.seat.get_pointer().unwrap();
+            pointer.motion(state, focus, &to);
+            pointer.frame(state);
         }
     }
 
@@ -826,17 +837,9 @@ mod tests {
         if !there_is_an_xwayland() {
             return;
         }
-        use smithay::input::pointer::{ButtonEvent, MotionEvent};
+        use smithay::input::pointer::ButtonEvent;
         use smithay::utils::SERIAL_COUNTER;
-        use smithay::wayland::seat::WaylandFocus;
         use x11rb::protocol::xproto::EventMask;
-        let point = |room: &mut Turned| {
-            let state = &mut room.runtime.state;
-            let focus = state.space.elements().next().and_then(|w| w.wl_surface()).map(|s| (s.into_owned(), (0.0, 0.0).into()));
-            let pointer = state.seat.get_pointer().unwrap();
-            pointer.motion(state, focus, &MotionEvent { location: (20.0, 20.0).into(), serial: SERIAL_COUNTER.next_serial(), time: 1 });
-            pointer.frame(state);
-        };
         let button = |room: &mut Turned, pressed: bool| {
             let state = &mut room.runtime.state;
             let pointer = state.seat.get_pointer().unwrap();
@@ -850,7 +853,7 @@ mod tests {
         let program = a_program(first);
         let placed = |state: &Spatiand| state.space.elements().any(|w| state.layout.id_of(w).is_some());
         room.until("its window", placed);
-        point(&mut room);
+        room.points();
         button(&mut room, true);
         assert!(room.runtime.state.seat.get_pointer().unwrap().is_grabbed());
         let was = room.runtime.state.xwm.as_ref().map(|wm| wm.id());
@@ -866,12 +869,39 @@ mod tests {
         x.map_window(window).unwrap();
         x.flush().unwrap();
         room.until("the next window", placed);
-        point(&mut room);
+        room.points();
         button(&mut room, false);
         assert!(!room.runtime.state.seat.get_pointer().unwrap().is_grabbed());
-        point(&mut room);
+        room.points();
         button(&mut room, true);
         room.until("the press is heard", |_| matches!(x.poll_for_event().unwrap(), Some(x11rb::protocol::Event::ButtonPress(_))));
+    }
+
+    /// **Every notch of a wheel counts in an X11 application**, and the first one too where the pointer has just come, or has
+    /// just pressed something: what it said of the wheel before is forgotten then by GTK 3 and by Chromium.
+    #[test]
+    fn the_first_notch_of_a_wheel_counts_in_an_x11_application() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let mut room = Turned::new();
+        let number = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        let mut window = crate::x_server::counts::Counts::new(number);
+        room.until("its window", |state| state.space.elements().any(|w| state.layout.id_of(w).is_some()));
+        let mut pointers = crate::pointer::PointerState::default();
+        room.points();
+        for _ in 0..3 {
+            pointers.scroll(&mut room.runtime.state, 0.0, 15.0, 2);
+        }
+        // (By the length alone, which is all that the room says here, fifteen is a notch and a half to X.)
+        room.until("all three turns as the pointer has come", |_| window.read() == 4.5);
+        assert_eq!(window.told, 4, "where to count from once, and not in the midst of a scroll");
+        for pressed in [true, false] {
+            pointers.button(&mut room.runtime.state, crate::pointer::BTN_LEFT, pressed, 3);
+        }
+        pointers.scroll(&mut room.runtime.state, 0.0, 15.0, 4);
+        room.until("and one after a press", |_| window.read() == 6.0);
     }
 
     /// **A room left without an X server gets one with the next application that is started**: two ends

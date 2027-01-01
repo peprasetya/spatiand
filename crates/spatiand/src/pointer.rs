@@ -1732,6 +1732,7 @@ impl PointerState {
             },
         );
         pointer.frame(state);
+        crate::x_server::at_a_button(&state.seat);
     }
 
     /// Tell applications the pointer is where it was a moment ago, as they were told then: on the
@@ -1787,6 +1788,7 @@ impl PointerState {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
+        crate::x_server::before_a_scroll(&state.seat.clone(), state, time_ms);
         let mut frame = AxisFrame::new(time_ms).source(AxisSource::Finger);
         if dx != 0.0 {
             frame = frame.value(Axis::Horizontal, dx);

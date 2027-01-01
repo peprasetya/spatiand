@@ -1846,6 +1846,7 @@ fn point(
         let button_state = if pressed { smithay::backend::input::ButtonState::Pressed } else { smithay::backend::input::ButtonState::Released };
         pointer.button(state, &ButtonEvent { button, state: button_state, serial: SERIAL_COUNTER.next_serial(), time: time_ms });
         pointer.frame(state);
+        crate::x_server::at_a_button(&state.seat);
     }
 }
 
@@ -1854,6 +1855,7 @@ fn scroll(state: &mut Spatiand, dx: f64, dy: f64, time_ms: u32) {
     use smithay::backend::input::{Axis, AxisSource};
     use smithay::input::pointer::AxisFrame;
     let Some(pointer) = state.seat.get_pointer() else { return };
+    crate::x_server::before_a_scroll(&state.seat.clone(), state, time_ms);
     let mut frame = AxisFrame::new(time_ms).source(AxisSource::Finger);
     if dx != 0.0 {
         frame = frame.value(Axis::Horizontal, dx);
