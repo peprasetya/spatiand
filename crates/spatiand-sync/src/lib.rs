@@ -71,6 +71,10 @@ const NOTED: Duration = Duration::from_secs(2);
 const BIN_DAYS: u64 = 30;
 const BIN_BYTES: u64 = 2 * LARGEST;
 
+/// The longest name that a file is given beside another, or in the bin: as long as one may be in an encrypted home of Ubuntu's, and not the 255 bytes that other
+/// disks take. A name near that could not be made longer, and such a file never arrived, and was deleted with no copy kept.
+const LONGEST: usize = 143;
+
 /// The folder every machine shares, and this machine's own, as `spatiand_app::config` has them.
 pub fn default_folders() -> (PathBuf, PathBuf) {
     let root = match std::env::var_os("SPATIAND_APPS_CONFIG") {
@@ -298,7 +302,14 @@ static BESIDE: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTree
 
 impl Beside {
     fn of(full: &Path) -> std::io::Result<Beside> {
-        let name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.len() > LONGEST - 20 {
+            let tells = hash(name.as_bytes());
+            while name.len() > LONGEST - 40 {
+                name.pop();
+            }
+            name = format!("{name}-{tells:016x}");
+        }
         let mut number = 0;
         loop {
             let at = full.with_file_name(if number == 0 { format!("{name}.sync.new") } else { format!("{name}.sync-{number}.new") });
@@ -318,13 +329,9 @@ impl Beside {
             }
             // (Opened as another was about to put it in its place: it is that file by now.)
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let which = |meta: std::io::Result<std::fs::Metadata>| meta.ok().map(|meta| (meta.dev(), meta.ino()));
-                if which(file.metadata()) != which(std::fs::metadata(&at)) {
-                    Beside::free(&at);
-                    continue;
-                }
+            if !file.metadata().is_ok_and(|its| std::fs::metadata(&at).is_ok_and(|there| is_same(&its, &there))) {
+                Beside::free(&at);
+                continue;
             }
             let beside = Beside { at, file };
             beside.file.set_len(0)?;
@@ -372,6 +379,18 @@ fn copy_whole(file: &Path, full: &Path) -> std::io::Result<()> {
     let mut beside = Beside::of(full)?;
     std::io::copy(&mut std::fs::File::open(file)?, &mut beside.file)?;
     beside.put(full, None)
+}
+
+/// Whether the two are of one file.
+#[cfg(unix)]
+fn is_same(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn is_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// The names that came and went in this folder are on the disk, as what is in the files is: where it can say so.
@@ -437,6 +456,13 @@ fn made_ms(meta: &std::fs::Metadata) -> Option<u64> {
     meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| by_its_clock(d.as_millis() as u64))
 }
 
+/// These folders go, where there is nothing in them but folders.
+fn let_empty_ones_go(folder: &Path) {
+    let within = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    within.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).for_each(|entry| let_empty_ones_go(&entry.path()));
+    let _ = std::fs::remove_dir(folder);
+}
+
 /// Whether its time is the one that this machine's clock had as it was written, and not one that it was given (a copy
 /// with the time of what it is a copy of, a backup put back): then the system noted its change at that same time.
 #[cfg(unix)]
@@ -483,13 +509,12 @@ fn latest(dated: Option<(u64, u64)>, hash: u64, at: u64) -> u64 {
     dated.filter(|(h, _)| *h == hash).map_or(at, |(_, then)| then.max(at))
 }
 
-/// A path the other end names, as one under the folder: nothing absolute, nothing that climbs.
+/// A path the other end names, as one under the folder: nothing absolute, nothing that climbs. Nor another way to write one, nor one of nobody's settings
+/// ([`ignored`]: an end built before knows fewer of those): no look finds such a file by that path, and it was deleted again everywhere.
 fn safe(path: &str) -> Option<PathBuf> {
-    let p = Path::new(path);
-    if path.is_empty() || p.is_absolute() {
-        return None;
-    }
-    p.components().all(|c| matches!(c, Component::Normal(_))).then(|| p.to_path_buf())
+    let p: PathBuf = Path::new(path).components().collect();
+    let all = p.components().all(|c| matches!(c, Component::Normal(name) if !ignored(&name.to_string_lossy()))) && !path.contains('\\');
+    (all && !path.is_empty() && p.as_os_str() == path).then_some(p)
 }
 
 /// Whether this path is one of `these`, or in a folder that is.
@@ -610,21 +635,47 @@ impl Sync {
         })
     }
 
-    /// Where a file that comes is put, its folders made. One of them that is there by another name, `mira` for `Mira`, and has nothing of the
-    /// settings' in it any more is given this one: what was put in it was found by the old name, which had been deleted, and that undid it at every end.
-    fn make_place(&self, rel: &Path) -> PathBuf {
-        let folder = rel.parent().unwrap_or(rel);
-        let folders: Vec<&Path> = folder.ancestors().filter(|part| *part != Path::new("")).collect();
-        for named in folders.into_iter().rev().filter(|named| self.place(named).is_dir() && !self.by_its_name(named)) {
-            let within = named.parent().unwrap_or(named);
-            let same = |name: &std::ffi::OsString| Some(name.to_string_lossy().to_lowercase()) == named.file_name().map(|name| name.to_string_lossy().to_lowercase());
-            let other = std::fs::read_dir(self.place(within)).into_iter().flatten().flatten().map(|entry| entry.file_name()).find(same);
-            if let Some(other) = other.filter(|other| !self.state.known.iter().any(|path| Path::new(path).starts_with(within.join(other)))) {
-                let _ = std::fs::rename(self.place(within).join(other), self.place(within).join(named.file_name().unwrap_or_default()));
-            }
+    /// The path that this one is there by, where this disk takes another name for it.
+    fn by_another_name(&self, rel: &Path) -> Option<PathBuf> {
+        let here = std::fs::symlink_metadata(self.place(rel)).ok()?;
+        let (within, name) = (rel.parent()?, rel.file_name()?);
+        let there: Vec<_> = std::fs::read_dir(self.place(within)).ok()?.flatten().collect();
+        if there.iter().any(|entry| entry.file_name() == name) {
+            return None;
         }
-        let _ = std::fs::create_dir_all(self.place(folder));
-        self.place(rel)
+        there.into_iter().find(|entry| entry.metadata().is_ok_and(|its| is_same(&its, &here))).map(|entry| within.join(entry.file_name()))
+    }
+
+    /// A path that the other end names, if it is for this end to read or to write: not where a link leads, which is out of the settings' folder. (That
+    /// itself may be one.) What a link stands for is not said either, nor taken for deleted ([`Sync::look`]).
+    fn ours(&self, path: &str) -> Option<PathBuf> {
+        let is_link = |part: &Path| std::fs::symlink_metadata(self.place(part)).is_ok_and(|meta| meta.is_symlink());
+        safe(path).filter(|rel| !rel.ancestors().filter(|part| *part != Path::new("")).any(is_link))
+    }
+
+    /// Where a file that comes is put, its folders made, and folders taken away that are empty where it is to be. One of its folders that is there by another
+    /// name, `mira` for `Mira`, and has nothing of the settings' in it any more is given this one: what was put in it was found by the old name, which had
+    /// been deleted, and that undid it at every end.
+    ///
+    /// **`None` where its place is another's**, or in another's folder, which this disk takes for the same: a Mac's `Spati` is `spati`, which are two on the
+    /// machines that it is linked with. The second to come was written over the first, and each of them said to be the other: one of the two was
+    /// gone everywhere.
+    fn make_place(&self, rel: &Path) -> Option<PathBuf> {
+        let parts: Vec<&Path> = rel.ancestors().filter(|part| *part != Path::new("")).collect();
+        for part in parts.into_iter().rev() {
+            let Some(other) = self.by_another_name(part) else { continue };
+            if part == rel || self.state.known.iter().any(|path| Path::new(path).starts_with(&other)) {
+                log::info!("settings: {} has no place here: this disk takes it for {}", rel.display(), other.display());
+                return None;
+            }
+            let _ = std::fs::rename(self.place(&other), self.place(part.parent().unwrap_or(part)).join(part.file_name().unwrap_or_default()));
+        }
+        let _ = std::fs::create_dir_all(self.place(rel.parent().unwrap_or(rel)));
+        let place = self.place(rel);
+        if place.is_dir() {
+            let_empty_ones_go(&place);
+        }
+        Some(place)
     }
 
     /// The usual folders.
@@ -729,7 +780,10 @@ impl Sync {
                     unsure.push(text(&rel_path));
                     continue;
                 };
-                if meta.is_dir() {
+                if name.contains('\\') {
+                    // (It was said with a stroke for that, which is another file's path, or no file's: the others asked for it for ever.)
+                    unsure.push(text(&rel_path));
+                } else if meta.is_dir() {
                     stack.push(rel_path);
                 } else if meta.is_file() && meta.len() <= LARGEST {
                     let key = text(&rel_path);
@@ -1068,7 +1122,7 @@ impl Sync {
     }
 
     fn file_message(&mut self, path: &str) -> Option<ConfigSync> {
-        let rel = safe(path)?;
+        let rel = self.ours(path)?;
         if let Some(at) = self.state.deleted.get(path) {
             return Some(ConfigSync::File { path: path.to_string(), modified_ms: *at, bytes: None });
         }
@@ -1129,7 +1183,7 @@ impl Sync {
 
     /// The piece of this version of a file from `offset` on, where that is what is here.
     fn next_piece(&mut self, path: &str, modified_ms: u64, hash: u64, offset: u64) -> Option<ConfigSync> {
-        let full = self.place(&safe(path)?);
+        let full = self.place(&self.ours(path)?);
         let meta = std::fs::metadata(&full).ok()?;
         let at = changed_ms(&meta);
         let same = offset < meta.len() && self.hash_of(path, &full, meta.len(), at) == Some(hash) && self.said_of(path, at, hash) == modified_ms;
@@ -1150,7 +1204,7 @@ impl Sync {
     /// no newer one is there by then. Returns what to ask for next.
     fn take_part(&mut self, on: LinkKey, path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8>) -> Vec<ConfigSync> {
         use std::io::Write;
-        let Some(rel) = safe(&path) else { return Vec::new() };
+        let Some(rel) = self.ours(&path) else { return Vec::new() };
         if total > LARGEST {
             return Vec::new();
         }
@@ -1175,7 +1229,8 @@ impl Sync {
             }
             // (Another version that was arriving on this link: its other end has this one now.)
             self.arriving.remove(&its);
-            match Beside::of(&self.make_place(&rel)) {
+            let Some(place) = self.make_place(&rel) else { return Vec::new() };
+            match Beside::of(&place) {
                 Ok(beside) => drop(self.arriving.insert(its.clone(), Arriving { modified_ms, hash, total, received: 0, beside })),
                 Err(e) => {
                     log::warn!("settings: could not write {path}: {e}");
@@ -1330,7 +1385,8 @@ impl Sync {
                     match self.file_message(&path) {
                         Some(message) => sent.push(message),
                         // Asked for and not sent: said again later ([`Peer::unsettled`]).
-                        None => self.unsettled.push(path),
+                        None if self.ours(&path).is_some() => self.unsettled.push(path),
+                        None => {}
                     }
                 }
                 sent
@@ -1339,7 +1395,7 @@ impl Sync {
             ConfigSync::More { path, modified_ms, hash, offset } => {
                 // The next piece, of the version asked for, if it is still the one here.
                 let next = self.next_piece(&path, modified_ms, hash, offset);
-                if next.is_none() {
+                if next.is_none() && self.ours(&path).is_some() {
                     // (Not read in this moment, or changed: the other end waits for no more of it than it has, and is told of it again.)
                     self.unsettled.push(path);
                 }
@@ -1399,6 +1455,8 @@ impl Sync {
                         None => self.unsettled.push(f.path.clone()),
                     }
                 }
+                // (Where a link leads.)
+                None if self.ours(&f.path).is_none() => {}
                 // Here and newer, but not on the list (too large, not readable): kept.
                 None if safe(&f.path).is_some_and(|rel| self.kept_off_the_list(&rel, f.modified_ms)) => {}
                 // Never had it: the deletion is remembered, so that it is passed on. (Or it is here, and older, and was not seen in this moment:
@@ -1432,7 +1490,7 @@ impl Sync {
 
     /// One file of the other end's, or its deletion: taken if it is newer than what is here.
     fn take_file(&mut self, path: String, modified_ms: u64, bytes: Option<Vec<u8>>) -> Vec<ConfigSync> {
-        let Some(rel) = safe(&path) else { return Vec::new() };
+        let Some(rel) = self.ours(&path) else { return Vec::new() };
         let mine = self.mine_of(&path, &rel);
         let incoming = ConfigFile { path: path.clone(), modified_ms, hash: bytes.as_deref().map(hash).unwrap_or(0), deleted: bytes.is_none() };
         if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) || (mine.is_none() && self.kept_off_the_list(&rel, modified_ms)) {
@@ -1450,7 +1508,8 @@ impl Sync {
                 }
                 // (What is said of it here is to be what was said there: the other end's time, so that it is the same version here.)
                 let (holds, its) = (incoming.hash, dated_ms(modified_ms, incoming.hash));
-                match write_whole(&self.make_place(&rel), &bytes, Some(its)) {
+                let Some(place) = self.make_place(&rel) else { return Vec::new() };
+                match write_whole(&place, &bytes, Some(its)) {
                     Ok(()) => {
                         log::info!("settings: took {path} from the other end");
                         self.agreed.push(incoming);
@@ -1483,7 +1542,18 @@ impl Sync {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&self.bin, std::fs::Permissions::from_mode(0o700));
         }
-        let kept = self.bin.join(format!("{}~{}", now_ms(), path.replace('%', "%25").replace('/', "%2F")));
+        // (A name that is too long for one is that of a file in a folder, or in folders: each part after the first begins with the same sign.)
+        let (mut name, mut part) = (String::new(), 0);
+        for c in format!("{}~{}", now_ms(), path.replace('%', "%25").replace('/', "%2F")).chars() {
+            if part + c.len_utf8() > LONGEST - 20 {
+                name.push_str("/~");
+                part = 1;
+            }
+            name.push(c);
+            part += c.len_utf8();
+        }
+        let kept = self.bin.join(name);
+        let _ = std::fs::create_dir_all(kept.parent().unwrap_or(&self.bin));
         if std::fs::rename(file, &kept).is_err() {
             // (The settings may be on another disk than the bin: a link to their folder, or to all of them.)
             copy_whole(file, &kept)?;
@@ -1502,27 +1572,27 @@ impl Sync {
             if k.deleted_ms < oldest || total > BIN_BYTES {
                 total = total.saturating_sub(k.bytes);
                 let _ = std::fs::remove_file(self.bin.join(&k.name));
+                Path::new(&k.name).ancestors().skip(1).filter(|folder| *folder != Path::new("")).for_each(|folder| drop(std::fs::remove_dir(self.bin.join(folder))));
             }
         }
     }
 
     /// What is in the bin, newest first.
     pub fn in_bin(&self) -> Vec<Binned> {
-        let mut kept: Vec<Binned> = std::fs::read_dir(&self.bin)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let (ms, path) = name.split_once('~')?;
-                Some(Binned {
-                    deleted_ms: ms.parse().ok()?,
-                    path: path.replace("%2F", "/").replace("%25", "%"),
-                    bytes: entry.metadata().ok()?.len(),
-                    name,
-                })
-            })
-            .collect();
+        let (mut kept, mut folders) = (Vec::new(), vec![String::new()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(self.bin.join(&folder)).into_iter().flatten().flatten() {
+                let name = format!("{folder}{}", entry.file_name().to_string_lossy());
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    folders.push(name + "/");
+                    continue;
+                }
+                let whole = name.replace("/~", "");
+                let Some((Ok(deleted_ms), path)) = whole.split_once('~').map(|(ms, path)| (ms.parse(), path)) else { continue };
+                kept.push(Binned { deleted_ms, path: path.replace("%2F", "/").replace("%25", "%"), bytes: meta.len(), name });
+            }
+        }
         kept.sort_by_key(|k| std::cmp::Reverse(k.deleted_ms));
         kept
     }
@@ -1537,14 +1607,8 @@ impl Sync {
             if k.deleted_ms < since_ms || !k.path.starts_with(prefix) || !seen.insert(k.path.clone()) {
                 continue;
             }
-            let Some(rel) = safe(&k.path) else { continue };
-            let full = self.place(&rel);
-            if full.exists() {
-                continue;
-            }
-            if let Some(parent) = full.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
+            let Some(rel) = self.ours(&k.path).filter(|rel| !self.place(rel).is_file()) else { continue };
+            let Some(full) = self.make_place(&rel) else { continue };
             // (Half of it, where the disk was full or the program ended, was the newest version everywhere, and was there already when it was
             // asked for again.)
             if let Err(e) = copy_whole(&self.bin.join(&k.name), &full) {
@@ -3309,10 +3373,9 @@ pub(crate) mod tests {
             std::fs::rename(pals.join("mira"), pals.join("Mira")).unwrap();
             let said: Vec<usize> = (0..8).map(|_| round(&mut host, &mut a, &mut b)).collect();
             for (end, dir) in [("host", &dir_host), ("a", &dir_a), ("b", &dir_b)] {
-                for file in ["pal.json", "notes/memory.md"] {
-                    let (new, old) = (text_of(dir, &format!("assistant/pals/Mira/{file}")), text_of(dir, &format!("assistant/pals/mira/{file}")));
-                    assert_eq!((new.as_deref(), old.as_deref()), (Some(file), None), "{n}, {end}: {file}");
-                }
+                // (By what the folder is listed as: this may be a disk that finds the one by the other's name.)
+                let there: Vec<String> = world::all_in(&dir.join("apps")).into_keys().collect();
+                assert_eq!(there, ["ai.json", "assistant/pals/Mira/notes/memory.md", "assistant/pals/Mira/pal.json"], "{n}, {end}");
             }
             assert_eq!(said[4..], [0; 4], "{n}: {said:?}");
         }

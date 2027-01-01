@@ -436,3 +436,217 @@ fn what_is_written_twice_in_one_moment_is_the_second() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Every file under this folder, by its path and what is in it: what a link leads to is not looked at.
+pub(crate) fn all_in(folder: &Path) -> BTreeMap<String, String> {
+    let (mut all, mut folders) = (BTreeMap::new(), vec![folder.to_path_buf()]);
+    while let Some(within) = folders.pop() {
+        for entry in std::fs::read_dir(within).into_iter().flatten().flatten() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                all.insert(entry.path().strip_prefix(folder).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(entry.path()).unwrap());
+            }
+        }
+    }
+    all
+}
+
+/// **Nothing is written, deleted or read outside the settings' folder**, whatever path the other end names, and whatever links are in the folder: a file
+/// that is asked for, that comes whole or in pieces, that is deleted, and that is had back.
+#[test]
+fn nothing_outside_the_folder_is_touched() {
+    let (mut sync, dir) = end("outside");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(outside.join("within")).unwrap();
+    for name in ["there.json", "within/there.json"] {
+        std::fs::write(outside.join(name), "theirs").unwrap();
+    }
+    let apps = dir.join("apps");
+    write_at(&dir, "ai.json", "{}", now_ms() - 60_000);
+    std::os::unix::fs::symlink(&outside, apps.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("there.json"), apps.join("one.json")).unwrap();
+    // What was deleted here as `out` was a folder like any other.
+    std::fs::create_dir_all(&sync.bin).unwrap();
+    std::fs::write(sync.bin.join(format!("{}~out%2Fback.json", now_ms())), "back").unwrap();
+    let (theirs, settings) = (all_in(&outside), all_in(&apps));
+    let absolute = outside.join("there.json").to_string_lossy().into_owned();
+    let large = large().into_bytes();
+    let paths = [
+        "../outside/there.json", "a/../../outside/there.json", "./../outside/there.json", &absolute, "..", ".", "/", "", "a/..",
+        "out/there.json", "out/new.json", "out/within/there.json", "out/new/new.json", "one.json", "out",
+        // Nor is a file another than it is called, or one that nobody lists: it was taken for deleted at the next look, everywhere.
+        "ai.json/", "a//b.json", "a/./b.json", "a.part", "a.new", "a/b.tmp/c.json", ".hidden/a.json", "a~",
+    ];
+    for path in paths {
+        for ms in [1, now_ms() + 600_000] {
+            let file = |deleted| ConfigFile { path: path.to_string(), modified_ms: ms, hash: 1, deleted };
+            let hash = hash(&large);
+            let said = [
+                ConfigSync::File { path: path.to_string(), modified_ms: ms, bytes: Some(b"ours".to_vec()) },
+                ConfigSync::Part { path: path.to_string(), modified_ms: ms, hash, total: large.len() as u64, offset: 0, bytes: large[..PART as usize].to_vec() },
+                ConfigSync::Part { path: path.to_string(), modified_ms: ms, hash, total: large.len() as u64, offset: PART, bytes: large[PART as usize..].to_vec() },
+                ConfigSync::File { path: path.to_string(), modified_ms: ms, bytes: None },
+                ConfigSync::Changes { files: vec![file(true)] },
+                ConfigSync::Changes { files: vec![file(false)] },
+                ConfigSync::Want { paths: vec![path.to_string()] },
+                ConfigSync::More { path: path.to_string(), modified_ms: ms, hash, offset: 0 },
+            ];
+            for what in said {
+                let short = format!("{what:?}").chars().take(160).collect::<String>();
+                let answer = sync.handle(what);
+                assert!(answer.is_empty(), "{path}: {short} is answered {answer:?}");
+                assert_eq!(all_in(&outside), theirs, "{path}: {short}");
+                assert_eq!(all_in(&apps), settings, "{path}: {short}");
+            }
+        }
+    }
+    assert_eq!(sync.restore(0, ""), 0);
+    assert_eq!(all_in(&outside), theirs, "had back");
+    assert!(sync.manifest().iter().all(|f| f.path == "ai.json"), "{:?}", sync.manifest());
+    // And what is listed here is not what a link leads to.
+    assert!(sync.files_since(0, "out").is_empty());
+}
+
+/// Both ends linked, and then what changed said twice: what they say last.
+fn meet(a: &mut Sync, b: &mut Sync) -> usize {
+    let (mut a, mut b) = (At { sync: a, link: Some(1), old: false }, At { sync: b, link: Some(1), old: false });
+    open(&mut a, &mut b);
+    let last = (0..4).map(|_| tick(&mut a, &mut b)).last().unwrap();
+    last.0.bytes + last.1.bytes
+}
+
+/// **A file where a folder was, and a folder where a file was, are so at the other end too**; and where each end has the one that it changed last, both keep it.
+#[test]
+fn a_file_in_a_folders_place_and_a_folder_in_a_files() {
+    let (mut a, dir_a) = end("places-a");
+    let (mut b, dir_b) = end("places-b");
+    let (was, now) = (now_ms() - 600_000, now_ms() - 60_000);
+    for path in ["notes/one.md", "notes/old/two.md", "list", "ai.json"] {
+        write_at(&dir_a, path, path, was);
+    }
+    meet(&mut a, &mut b);
+    std::fs::remove_dir_all(dir_a.join("apps/notes")).unwrap();
+    write_at(&dir_a, "notes", "a file now", now);
+    std::fs::remove_file(dir_a.join("apps/list")).unwrap();
+    write_at(&dir_a, "list/one.md", "a folder now", now);
+    assert_eq!(meet(&mut a, &mut b), 0, "and then it is quiet");
+    let all = BTreeMap::from([("ai.json", "ai.json"), ("list/one.md", "a folder now"), ("notes", "a file now")].map(|(path, text)| (path.to_string(), text.to_string())));
+    assert_eq!(all_in(&dir_a.join("apps")), all);
+    assert_eq!(all_in(&dir_b.join("apps")), all);
+    // Each has changed its own since they met.
+    std::fs::remove_file(dir_a.join("apps/notes")).unwrap();
+    write_at(&dir_a, "notes/three.md", "of a's folder", now_ms() - 1_000);
+    write_at(&dir_b, "notes", "changed at b", now_ms() + 1_000);
+    assert_eq!(meet(&mut a, &mut b), 0, "and then it is quiet");
+    assert_eq!(text_of(&dir_a, "notes/three.md").as_deref(), Some("of a's folder"));
+    assert_eq!(text_of(&dir_b, "notes").as_deref(), Some("changed at b"));
+}
+
+/// **A name as long as a disk takes one is a name like any other**: such a file comes, and a copy of it is kept when it is deleted elsewhere.
+#[test]
+fn a_file_with_the_longest_name_comes_and_goes_as_others_do() {
+    let (mut a, dir_a) = end("long-a");
+    let (mut b, dir_b) = end("long-b");
+    let name = |length: usize| "é".repeat(length / 2) + &"x".repeat(length % 2);
+    let long = [name(255), name(246), name(240), format!("{}/{}/{}.json", name(200), name(201), name(203)), format!("100%/{}~/a b.json", name(255).trim_end_matches('x')).replace('~', "")];
+    for path in &long {
+        write_at(&dir_a, path, path, now_ms() - 600_000);
+    }
+    write_at(&dir_a, "figure.glb", &super::world::large(), now_ms() - 600_000);
+    write_at(&dir_a, "ai.json", "{}", now_ms() - 600_000);
+    assert_eq!(meet(&mut a, &mut b), 0);
+    for path in &long {
+        assert!(text_of(&dir_b, path).as_ref() == Some(path), "{} bytes: it did not come", path.len());
+    }
+    for path in &long {
+        std::fs::remove_file(dir_a.join("apps").join(path)).unwrap();
+    }
+    assert_eq!(meet(&mut a, &mut b), 0);
+    assert_eq!(all_in(&dir_b.join("apps")).len(), 2, "they are gone at the other end");
+    let mut kept: Vec<String> = b.in_bin().into_iter().map(|kept| kept.path).collect();
+    kept.sort();
+    let mut all = long.to_vec();
+    all.sort();
+    assert!(kept == all, "{} of {} are in the bin", kept.len(), all.len());
+    assert_eq!(b.restore(0, ""), all.len());
+    for path in &long {
+        assert!(text_of(&dir_b, path).as_ref() == Some(path), "{} bytes: it was not had back", path.len());
+    }
+}
+
+/// **Whatever a name has in it, it arrives by that name, or it stays where it is**: and nothing else goes for it.
+#[test]
+fn a_name_with_anything_in_it_arrives_or_stays() {
+    use std::os::unix::ffi::OsStrExt;
+    let (mut a, dir_a) = end("names-a");
+    let (mut b, dir_b) = end("names-b");
+    let odd = ["a\nb.json", "a:b.json", "a.json.", " a.json ", "\u{202e}a.json", "é.json", "e\u{301}.json", "a%2Fb~c.json", "con", "-rf", "a\"b'c$(d).json", "x/é.", "\u{1f600}"];
+    for path in odd {
+        write_at(&dir_a, path, path, now_ms() - 600_000);
+    }
+    (0..30).for_each(|n| write_at(&dir_a, &format!("plain/{n}.json"), "{}", now_ms() - 600_000));
+    // These are another file's names where somebody takes them for paths, and none at all.
+    write_at(&dir_a, "one\\two.json", "one of both", now_ms() - 600_000);
+    write_at(&dir_a, "one/two.json", "the other", now_ms() - 500_000);
+    write_at(&dir_a, "alone\\two.json", "alone", now_ms() - 600_000);
+    std::fs::write(dir_a.join("apps").join(std::ffi::OsStr::from_bytes(b"\xff\xfe.json")), "no text").unwrap();
+    let before: Vec<String> = a.manifest().into_iter().map(|f| f.path).collect();
+    assert_eq!(a.manifest(), a.manifest());
+    assert_eq!(meet(&mut a, &mut b), 0, "and then it is quiet");
+    for path in odd {
+        assert_eq!(text_of(&dir_b, path).as_deref(), Some(path), "{path:?}");
+    }
+    assert_eq!(text_of(&dir_b, "one/two.json").as_deref(), Some("the other"));
+    assert_eq!(b.manifest().iter().map(|f| f.path.clone()).collect::<Vec<_>>(), before);
+    assert!(b.manifest().iter().all(|f| !f.deleted) && all_in(&dir_a.join("apps")).len() == odd.len() + 34);
+    // And deleted at the one, they are at the other, with a copy.
+    odd.iter().for_each(|path| std::fs::remove_file(dir_b.join("apps").join(path)).unwrap());
+    assert_eq!(meet(&mut a, &mut b), 0);
+    let kept: BTreeSet<String> = a.in_bin().into_iter().map(|kept| kept.path).collect();
+    assert_eq!(kept, odd.map(String::from).into());
+}
+
+/// **Two files that a Mac's disk takes for one are two at the others still**: the Mac has the one of them that it took first, and says nothing of the other.
+#[test]
+fn two_files_that_a_disk_takes_for_one_stay_two_elsewhere() {
+    for (n, (one, other)) in [("Spati/pal.json", "spati/pal.json"), ("notes/Ideas.md", "notes/ideas.md")].into_iter().enumerate() {
+        for first in [0, 1] {
+            let (mut host, dir_host) = end(&format!("as-one-host-{n}-{first}"));
+            let (mut mac, dir_mac) = end(&format!("as-one-mac-{n}-{first}"));
+            let (mut deck, dir_deck) = end(&format!("as-one-deck-{n}-{first}"));
+            mac.ignores_case = true;
+            // One of them there first; or both new to it at once.
+            write_at(&dir_host, "ai.json", "{}", now_ms() - 600_000);
+            write_at(&dir_host, one, "one", now_ms() - 600_000);
+            if first == 1 {
+                meet(&mut host, &mut mac);
+            }
+            write_at(&dir_host, other, "the other", now_ms() - 300_000);
+            for round in 0..3 {
+                let (by_mac, by_deck) = (meet(&mut host, &mut mac), meet(&mut host, &mut deck));
+                assert!(round == 0 || by_mac + by_deck == 0, "{one}, {first}: it is not quiet: {by_mac} and {by_deck} bytes");
+                for dir in [&dir_host, &dir_deck] {
+                    assert_eq!((text_of(dir, one).as_deref(), text_of(dir, other).as_deref()), (Some("one"), Some("the other")), "{one}, {first}, {round}");
+                }
+            }
+            let at_mac = all_in(&dir_mac.join("apps"));
+            assert!(at_mac.len() == 2 && [("one", one), ("the other", other)].iter().any(|(text, path)| at_mac.get(*path).is_some_and(|there| there == text)), "{at_mac:?}");
+            // What is written at the Mac is what it has, and goes to that one alone.
+            let its = at_mac.keys().find(|path| *path != "ai.json").unwrap();
+            write_at(&dir_mac, its, "changed at the Mac", now_ms());
+            meet(&mut host, &mut mac);
+            let (now, still) = if its == one { ((one, "changed at the Mac"), (other, "the other")) } else { ((other, "changed at the Mac"), (one, "one")) };
+            for (path, text) in [now, still] {
+                assert_eq!(text_of(&dir_host, path).as_deref(), Some(text), "{one}, {first}: {path}");
+            }
+            // The one that it has is deleted elsewhere: it is there too, and the other has a place now.
+            std::fs::remove_file(dir_host.join("apps").join(its)).unwrap();
+            meet(&mut host, &mut mac);
+            meet(&mut host, &mut mac);
+            assert_eq!(text_of(&dir_host, still.0).as_deref(), Some(still.1), "{one}, {first}");
+            assert_eq!(all_in(&dir_mac.join("apps")).get(still.0).map(String::as_str), Some(still.1), "{one}, {first}: {:?}", all_in(&dir_mac.join("apps")));
+        }
+    }
+}
