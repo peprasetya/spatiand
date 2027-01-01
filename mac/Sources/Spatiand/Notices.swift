@@ -213,7 +213,7 @@ final class Notices {
             guard let self else { return }
             guard heard == nil else { lookNow(); return }
             // Nobody reads the banners (Accessibility is not allowed): a word of Spatiand's own goes all the same.
-            queue.async { [self] in if Date().timeIntervalSince(since) > 8 { glanceOver() } }
+            queue.async { if Date().timeIntervalSince(self.since) > 8 { self.glanceOver() } }
         }
         glanceDue = due
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.2, execute: due)
