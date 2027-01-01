@@ -108,10 +108,14 @@ impl Folders {
     }
 }
 
+/// Whether each folder in the one that is watched has a watch of its own, which a new one gets only a moment after it is there
+/// ([`Folders`]): inotify's do. FSEvents tells of whatever is in the folder by the one.
+const EACH_FOLDER_HAS_ITS_OWN: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
 /// Whether this tells of a new folder where each has a watch of its own.
 fn is_a_new_folder(event: &notify::Event) -> bool {
     use notify::event::{CreateKind, ModifyKind, RenameMode};
-    cfg!(any(target_os = "linux", target_os = "android"))
+    EACH_FOLDER_HAS_ITS_OWN
         && match event.kind {
             notify::EventKind::Create(CreateKind::Folder) => true,
             notify::EventKind::Modify(ModifyKind::Name(RenameMode::To)) => event.paths.iter().any(|path| path.is_dir()),
@@ -341,11 +345,14 @@ mod tests {
             }
             all
         };
-        assert_eq!(until("Watched"), ["Watched"]);
+        // (What else is told, how often and in what order, is the system's.)
+        until("Watched");
         std::fs::create_dir(dir.join("profile")).unwrap();
-        let made = until("Any");
+        // It is told of by its name; and then, where it is watched by itself from then on, as anything.
+        let made = until(if EACH_FOLDER_HAS_ITS_OWN { "Any" } else { "profile" });
         assert!(made.contains(&"profile".to_string()) && !made.contains(&"Watched".to_string()), "{made:?}");
-        // One that has gone, and is there again: from when somebody asks.
+        // One that has gone, and is there again: from when somebody asks. (Until then all that is still told of the folder that was made
+        // has come, too.)
         std::fs::remove_dir_all(&dir).unwrap();
         let gone = until("Any");
         assert!(!gone.contains(&"Watched".to_string()), "{gone:?}");
