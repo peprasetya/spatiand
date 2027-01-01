@@ -593,7 +593,7 @@ pub(crate) mod played {
         }
 
         /// Everything that comes, by the event loop, until this is so.
-        pub fn until(&mut self, what: &str, is: impl Fn(&Host) -> bool) {
+        pub fn until(&mut self, what: &str, mut is: impl FnMut(&Host) -> bool) {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while !is(&self.host) {
                 assert!(std::time::Instant::now() < end, "waited for in vain: {what}");

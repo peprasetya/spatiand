@@ -547,6 +547,82 @@ mod tests {
         asked(&[&[23, 0, 2, 0], &clipboard]) != [0; 4]
     }
 
+    /// An X11 application that has copied these bytes as a PNG and hands them over in parts, as X has it done with what is
+    /// large: it says how much there is, and puts each part where the one before it has been taken.
+    fn a_program_that_copied(number: u32, bytes: Vec<u8>) {
+        use smithay::reexports::x11rb::connection::Connection as _;
+        use smithay::reexports::x11rb::protocol::xproto::*;
+        use smithay::reexports::x11rb::protocol::Event;
+        use smithay::reexports::x11rb::wrapper::ConnectionExt as _;
+        use smithay::reexports::x11rb::{connect, COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
+        let (x, _) = connect(Some(&format!(":{number}"))).expect("the X server");
+        let atom = |name: &str| x.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+        let (clipboard, targets, png, in_parts) = (atom("CLIPBOARD"), atom("TARGETS"), atom("image/png"), atom("INCR"));
+        let window = x.generate_id().unwrap();
+        let (root, looks) = (x.setup().roots[0].root, CreateWindowAux::new());
+        x.create_window(COPY_DEPTH_FROM_PARENT, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, COPY_FROM_PARENT, &looks).unwrap();
+        x.set_selection_owner(window, clipboard, CURRENT_TIME).unwrap();
+        x.flush().unwrap();
+        std::thread::spawn(move || {
+            let mut parts = bytes.chunks(65536);
+            while let Ok(event) = x.wait_for_event() {
+                match event {
+                    Event::SelectionRequest(asked) => {
+                        if asked.target == targets {
+                            x.change_property32(PropMode::REPLACE, asked.requestor, asked.property, AtomEnum::ATOM, &[targets, png]).unwrap();
+                        } else {
+                            let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+                            x.change_window_attributes(asked.requestor, &hears).unwrap();
+                            x.change_property32(PropMode::REPLACE, asked.requestor, asked.property, in_parts, &[bytes.len() as u32]).unwrap();
+                        }
+                        let (response_type, time) = (SELECTION_NOTIFY_EVENT, asked.time);
+                        let SelectionRequestEvent { requestor, selection, target, property, .. } = asked;
+                        let there = SelectionNotifyEvent { response_type, sequence: 0, time, requestor, selection, target, property };
+                        x.send_event(false, requestor, EventMask::NO_EVENT, there).unwrap();
+                    }
+                    Event::PropertyNotify(taken) if taken.state == Property::DELETE => {
+                        // Nothing, at the end, says that it is the end.
+                        x.change_property8(PropMode::REPLACE, taken.window, taken.atom, png, parts.next().unwrap_or_default()).unwrap();
+                    }
+                    _ => {}
+                }
+                x.flush().unwrap();
+            }
+        });
+    }
+
+    /// **A large picture copied in an X11 application is pasted as it was copied.** How large it is, which X has said before
+    /// the parts of it, was taken for the first of them: four bytes before the picture, which nothing knew for one then.
+    #[test]
+    fn a_large_picture_of_an_x11_application_is_the_sessions_to_paste() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let mut played = played::a_host();
+        played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        let (out, mut said) = tokio::sync::mpsc::unbounded_channel();
+        played.host.out = Some(out.clone());
+        let picture: Vec<u8> = (0..300_000u32).map(|n| (n / 7) as u8).collect();
+        a_program_that_copied(played.host.x_server.as_ref().expect("a server").number, picture.clone());
+        let offered = |host: &Host| smithay::wayland::selection::data_device::current_data_device_selection_userdata(&host.seat).is_some();
+        played.until("it is copied", offered);
+        let Host { clipboard, seat, xwm, loop_handle, .. } = &mut played.host;
+        clipboard.session_wants("image/png".into(), None, seat, xwm.as_mut(), loop_handle, &out);
+        let mut pasted = None;
+        played.until("it is pasted", |_| {
+            while let Ok(message) = said.try_recv() {
+                if let crate::net::ToSession::Control(spatiand_stream::HostMessage::Clipboard(spatiand_stream::control::Clipboard::Data { bytes, .. })) = message {
+                    pasted = Some(bytes);
+                }
+            }
+            pasted.is_some()
+        });
+        let pasted = pasted.unwrap();
+        assert_eq!((pasted.len(), &pasted[..8]), (picture.len(), &picture[..8]));
+        assert!(pasted == picture);
+    }
+
     /// The X server of this number, which a test has started, ends by itself.
     fn ends(number: u32) {
         // The one on the number that this process has the lock of.
