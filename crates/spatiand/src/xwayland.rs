@@ -475,20 +475,64 @@ impl XwmHandler for Spatiand {
     }
 }
 
+/// Tells the session's services the X server's number as it changes: two short programs, waited for, so
+/// not on the thread that draws. **One thread for all of them, one after another**: with a thread for each,
+/// of two changes close together the older could be the last one told. What has been overtaken while
+/// another was being told is not told at all. Dropped, it is ended, and waited for.
+pub struct Teller {
+    tell: Option<std::sync::mpsc::Sender<Option<u32>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Teller {
+    pub fn start() -> Option<Teller> {
+        Self::start_with(|number| match number {
+            Some(number) => spatiand_platform::publish_session_environment(&[("DISPLAY", &format!(":{number}"))]),
+            None => spatiand_platform::withdraw_session_environment(&["DISPLAY"]),
+        })
+    }
+
+    fn start_with(say: impl Fn(Option<u32>) + Send + 'static) -> Option<Teller> {
+        let (tell, told) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().name("x11-display".into()).spawn(move || {
+            while let Ok(number) = told.recv() {
+                say(told.try_iter().last().unwrap_or(number));
+            }
+        });
+        match thread {
+            Ok(thread) => Some(Teller { tell: Some(tell), thread: Some(thread) }),
+            Err(e) => {
+                log::warn!("the session's services will not be told of another X server's number: {e}");
+                None
+            }
+        }
+    }
+
+    fn tell(&self, number: Option<u32>) {
+        if let Some(tell) = &self.tell {
+            let _ = tell.send(number);
+        }
+    }
+}
+
+impl Drop for Teller {
+    fn drop(&mut self) {
+        self.tell = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Spatiand {
     /// The X server's number is this now, or there is none: `DISPLAY` for what is launched from here on,
     /// and for the session's services where they were told the one before.
     fn x11_display_is(&mut self, number: Option<u32>) {
-        if std::mem::replace(&mut self.x11_display, number) == number || !self.x11_display_told {
+        if std::mem::replace(&mut self.x11_display, number) == number {
             return;
         }
-        // Two short programs, waited for: not on the thread that draws.
-        let told = std::thread::Builder::new().name("x11-display".into()).spawn(move || match number {
-            Some(number) => spatiand_platform::publish_session_environment(&[("DISPLAY", &format!(":{number}"))]),
-            None => spatiand_platform::withdraw_session_environment(&["DISPLAY"]),
-        });
-        if let Err(e) = told {
-            log::warn!("the session's services were not told of the X server's new number: {e}");
+        if let Some(teller) = &self.x11_display_told {
+            teller.tell(number);
         }
     }
 
@@ -927,6 +971,34 @@ mod tests {
         room.until("the application's window", |state| state.space.elements().next().is_some());
     }
 
+    /// **Of two changes close together the last is told last**, however long the first takes to tell; one
+    /// overtaken meanwhile is not told; and once it is let go nothing more is.
+    #[test]
+    fn changes_of_the_number_are_told_in_their_order() {
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (began, begins) = std::sync::mpsc::channel();
+        let (go, goes) = std::sync::mpsc::channel::<()>();
+        let goes = std::sync::Mutex::new(goes);
+        let teller = Teller::start_with({
+            let told = told.clone();
+            move |number| {
+                let _ = began.send(());
+                if number == Some(4) {
+                    let _ = goes.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20));
+                }
+                told.lock().unwrap().push(number);
+            }
+        })
+        .unwrap();
+        teller.tell(Some(4));
+        begins.recv_timeout(std::time::Duration::from_secs(20)).expect("the first is being told");
+        teller.tell(None);
+        teller.tell(Some(5));
+        go.send(()).unwrap();
+        drop(teller);
+        assert_eq!(*told.lock().unwrap(), [Some(4), Some(5)]);
+    }
+
     /// **The session's services are told another server's number**, and that there is none any more, where
     /// they were told the first.
     #[test]
@@ -963,7 +1035,7 @@ mod tests {
         let mut room = Turned::new();
         room.runtime.state.x11_display = Some(3);
         room.runtime.state.x11_display_is(Some(4));
-        room.runtime.state.x11_display_told = true;
+        room.runtime.state.x11_display_told = Teller::start();
         room.runtime.state.x11_display_is(Some(4));
         room.runtime.state.x11_display_is(Some(5));
         room.until("the new number is told", |_| told() == "--systemd DISPLAY=:5\n");

@@ -368,9 +368,9 @@ pub struct Spatiand {
     /// The X server's display number, from when it is started: `DISPLAY` for what is launched. What
     /// is read from that server directly is whether a window asked to be kept above the others.
     pub x11_display: Option<u32>,
-    /// Whether the session's services were told that number, and so are told when it changes
+    /// Who tells the session's services when that number changes, where they were told it
     /// ([`Spatiand::x11_display_is`]).
-    pub x11_display_told: bool,
+    pub x11_display_told: Option<crate::xwayland::Teller>,
     /// And the X server itself, for as long as it is wanted.
     pub x_server: Option<crate::xwayland::Running>,
     /// When one was last tried, or last ended (`crate::xwayland::for_an_application`). None in a room
@@ -559,7 +559,7 @@ impl Spatiand {
             pip_head: None,
             pip_looked: None,
             x11_display: None,
-            x11_display_told: false,
+            x11_display_told: None,
             x_server: None,
             x_server_tried: None,
         }

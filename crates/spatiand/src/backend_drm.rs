@@ -339,7 +339,7 @@ pub fn run(
         if display.is_some() {
             names.push("DISPLAY");
             // Another X server's number, if this one ends, is told as this one's was.
-            runtime.state.x11_display_told = true;
+            runtime.state.x11_display_told = crate::xwayland::Teller::start();
         }
         names
     };
@@ -1881,7 +1881,9 @@ pub fn run(
                 // First because of the ordering: the switch below can have SDDM starting the
                 // next session while this process is still winding down, and a session that
                 // starts before the retraction lands inherits the stale value anyway. This is
-                // what game mode was tripping over -- see `withdraw_session_environment`.
+                // what game mode was tripping over -- see `withdraw_session_environment`. And after
+                // the last word on another X server's number, which would be one more stale value.
+                runtime.state.x11_display_told = None;
                 spatiand_platform::withdraw_session_environment(&published_names);
                 // While there still is a session whose bus can be asked.
                 if let Some(wifi) = wifi_awake.as_mut() {
