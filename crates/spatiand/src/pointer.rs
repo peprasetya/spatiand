@@ -2411,7 +2411,7 @@ mod tests {
         let eye = crate::scene::eye_centre(head, &cfg);
         for corner in Corner::ALL {
             for size in [Size::Small, Size::Large] {
-                let pose = spatiand_render::pip::pose(head, &crate::pip::view_of(&cfg), corner, size, 1.6, 0);
+                let pose = spatiand_render::pip::pose(head, &crate::pip::view_of(&cfg), corner, size, 1.6, &[]);
                 let pinned = Placement { yaw: pose.yaw, pitch: pose.pitch, radius: pose.radius, width: pose.width, facing: Some(pose.facing), pip: true };
                 // Every row there is but the host's link, the words as wide as they are.
                 let menu = Frame::of(PIXELS, &pinned).menu_panel(5, 8.5);
@@ -3011,7 +3011,7 @@ pub(crate) mod drawn_and_pressed {
         // A window in the room brought near, and one pinned to the glass over its corner: drawn on
         // top whatever its distance.
         let view = crate::pip::view_of(&spatiand_render::StereoConfig::default());
-        let pose = spatiand_render::pip::pose(glam::DQuat::IDENTITY, &view, Default::default(), Default::default(), 1.6, 0);
+        let pose = spatiand_render::pip::pose(glam::DQuat::IDENTITY, &view, Default::default(), Default::default(), 1.6, &[]);
         let pinned = Placement { yaw: pose.yaw, pitch: pose.pitch, radius: pose.radius, width: pose.width, facing: Some(pose.facing), pip: true };
         let near = Placement { radius: 1.0, ..Placement::default() };
         let mut room = room();

@@ -6617,7 +6617,7 @@ mod gpu_tests {
         let eye = spatiand_render::eye_for(EyeSide::Left, head, glam::DVec3::ZERO, &cfg);
         for corner in Corner::ALL {
             for size in [Size::Small, Size::Large] {
-                let pose = spatiand_render::pip::pose(head, &crate::pip::view_of(&cfg), corner, size, 1.6, 0);
+                let pose = spatiand_render::pip::pose(head, &crate::pip::view_of(&cfg), corner, size, 1.6, &[]);
                 let pinned = crate::window::Placement { yaw: pose.yaw, pitch: pose.pitch, radius: pose.radius, width: pose.width, facing: Some(pose.facing), pip: true };
                 let (centre, ..) = scene.keyboard_placement(Some(&pinned), (1280, 800), head, FOV, 1.0);
                 let clip = eye.view_projection() * centre.extend(1.0);

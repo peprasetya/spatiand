@@ -126,3 +126,36 @@ fn a_see_through_part_of_a_window_has_no_line_where_its_strips_meet() {
     }
     assert!(lines.is_empty(), "{} pixels stand out along a row that is of one colour, as {:?}", lines.len(), &lines[..lines.len().min(6)]);
 }
+
+#[test]
+fn windows_pinned_to_the_glass_are_each_seen_whole() {
+    let Some(mut studio) = Studio::new([0, 0, 0]) else { return };
+    let (mut room, mut clients) = (room(), Vec::new());
+    let head = DQuat::from_rotation_z(0.4) * DQuat::from_rotation_y(-0.1);
+    let colours: [[u8; 3]; 4] = [[220, 30, 30], [30, 200, 30], [40, 60, 230], [210, 200, 40]];
+    let plain = colours.map(|[r, g, b]| studio.texture((4, 4), move |_, _| [r, g, b, 255]));
+    let view = crate::pip::view_of(&StereoConfig::default());
+    for (size, shapes) in [
+        (spatiand_render::pip::Size::Small, vec![(1280, 720); 4]),
+        (spatiand_render::pip::Size::Large, vec![(1280, 720); 3]),
+        (spatiand_render::pip::Size::Small, vec![(720, 1280), (1280, 720), (1280, 720), (1024, 768)]),
+    ] {
+        let places: Vec<_> = shapes.iter().map(|shape| (Placement::default(), *shape)).collect();
+        let mut all = windows(&mut room, &mut clients, &places);
+        for (quad, plain) in all.iter_mut().zip(plain) {
+            quad.texture = plain;
+            room.state.layout.set_pinned(&quad.window, true);
+        }
+        crate::pip::lock(&mut all, crate::pip::Settings { size, ..Default::default() }, &room.state.layout, head, &view);
+        let picture = studio.view(&format!("pinned-{size:?}-{}x{}", shapes[0].0, shapes[0].1), head, &all);
+        for (n, shape) in shapes.iter().enumerate() {
+            let pixels = (0..EYE.1 as usize).flat_map(|y| (0..EYE.0 as usize).map(move |x| (x, y))).filter(|(x, y)| (0..3).all(|c| (picture.at(*x, *y)[c] - colours[n][c] as i32).abs() <= 1)).count();
+            let wide = 2.0 * (size.width_deg().to_radians() * 0.5).tan() / (2.0 * (StereoConfig::default().h_fov_deg.to_radians() * 0.5).tan()) * EYE.0 as f64;
+            let whole = wide * wide * shape.1 as f64 / shape.0 as f64;
+            assert!(pixels as f64 > whole * 0.97, "{size:?}, the one pinned as number {n} of {}: {pixels} of its {whole:.0} pixels are seen", shapes.len());
+        }
+        for quad in &all {
+            room.state.layout.set_pinned(&quad.window, false);
+        }
+    }
+}

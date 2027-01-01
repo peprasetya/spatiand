@@ -165,33 +165,65 @@ impl Pose {
     }
 }
 
-/// Where the `slot`th pinned window goes, for a head pointing along `head`.
+/// How tall a picture of this shape looks at this size, degrees.
+fn height_deg(size: Size, aspect: f64) -> f64 {
+    2.0 * ((size.width_deg().to_radians() * 0.5).tan() / aspect.max(0.1)).atan().to_degrees()
+}
+
+/// Where a pinned window's middle is in the view, `(across, up)` degrees from the view's own,
+/// with `before` the shapes of those pinned earlier.
 ///
-/// `aspect` is the picture's width over its height. `slot` is how many other pinned windows
-/// came before: a second one is stacked towards the middle of the view from the first, never
-/// on top of it.
+/// The first is in the corner and each further one beside it, away from the corner up or down the
+/// view's edge, by its own height and a gap; one that would leave the view at the far end goes into
+/// a new column beside the first. Each is in the first column with room for it, and stays where it
+/// is when another comes. (They used to stop at the middle of the view, and the
+/// third there lay on the second -- at the large size the second on the first.) With more than
+/// the view holds -- nine small ones of a film's shape, four large -- they go round again, over the
+/// first ones: there is nowhere else.
+fn stacked(view: &View, corner: Corner, size: Size, aspect: f64, before: &[f64]) -> (f64, f64) {
+    let (left, up) = corner.signs();
+    let width = size.width_deg();
+    let room = (view.fov_deg.1 - 2.0 * MARGIN_DEG).max(0.0);
+    let columns = (((view.fov_deg.0 - 2.0 * MARGIN_DEG + GAP_DEG) / (width + GAP_DEG)) as usize).max(1);
+    let mut taken = vec![0.0; columns];
+    // The column and how much of it is taken before this one. An empty column holds any.
+    let mut next = |height: f64| {
+        let fits = |taken: &f64| *taken == 0.0 || *taken + height <= room;
+        let column = taken.iter().position(fits).unwrap_or_else(|| {
+            taken.fill(0.0);
+            0
+        });
+        let from = taken[column];
+        taken[column] += height + GAP_DEG;
+        (column, from)
+    };
+    for shape in before {
+        next(height_deg(size, *shape));
+    }
+    let height = height_deg(size, aspect);
+    let (column, from) = next(height);
+    let inset_h = (view.fov_deg.0 * 0.5 - width * 0.5 - MARGIN_DEG).max(0.0);
+    // One taller than the view is in its middle.
+    let inset_v = if height > room { 0.0 } else { view.fov_deg.1 * 0.5 - height * 0.5 - MARGIN_DEG - from };
+    (left * (inset_h - column as f64 * (width + GAP_DEG)), up * inset_v)
+}
+
+/// Where a pinned window goes, for a head pointing along `head`.
+///
+/// `aspect` is the picture's width over its height. `before` is the same of each pinned window
+/// that came before: a second one is stacked along the edge of the view from the first, never on
+/// top of it ([`stacked`]).
 pub fn pose(
     head: DQuat,
     view: &View,
     corner: Corner,
     size: Size,
     aspect: f64,
-    slot: usize,
+    before: &[f64],
 ) -> Pose {
-    let aspect = aspect.max(0.1);
-    let width_deg = size.width_deg();
-    let half_w = (width_deg.to_radians() * 0.5).tan();
-    // The picture's height as the eye sees it at this width.
-    let height_deg = 2.0 * (half_w / aspect).atan().to_degrees();
-
-    let (left, up) = corner.signs();
-    let inset_h = (view.fov_deg.0 * 0.5 - width_deg * 0.5 - MARGIN_DEG).max(0.0);
-    let inset_v = (view.fov_deg.1 * 0.5 - height_deg * 0.5 - MARGIN_DEG).max(0.0);
-    // Further ones go towards the middle, by a whole window and a gap each.
-    let stacked = (inset_v - slot as f64 * (height_deg + GAP_DEG)).max(0.0);
-
-    let yaw = left * inset_h.to_radians();
-    let pitch = up * stacked.to_radians();
+    let half_w = (size.width_deg().to_radians() * 0.5).tan();
+    let (across, up) = stacked(view, corner, size, aspect, before);
+    let (yaw, pitch) = (across.to_radians(), up.to_radians());
     let direction = DVec3::new(
         pitch.cos() * yaw.cos(),
         pitch.cos() * yaw.sin(),
@@ -320,11 +352,11 @@ mod tests {
         for corner in Corner::ALL {
             for size in [Size::Small, Size::Large] {
                 let reference = {
-                    let p = pose(DQuat::IDENTITY, &view(), corner, size, 16.0 / 9.0, 0);
+                    let p = pose(DQuat::IDENTITY, &view(), corner, size, 16.0 / 9.0, &[]);
                     p.position()
                 };
                 for head in heads() {
-                    let p = pose(head, &view(), corner, size, 16.0 / 9.0, 0);
+                    let p = pose(head, &view(), corner, size, 16.0 / 9.0, &[]);
                     let in_head = head.inverse() * p.position();
                     assert!(
                         near(in_head, reference, 1e-9),
@@ -342,7 +374,7 @@ mod tests {
         // edges.
         for head in heads() {
             for corner in Corner::ALL {
-                let p = pose(head, &view(), corner, Size::Small, 16.0 / 9.0, 0);
+                let p = pose(head, &view(), corner, Size::Small, 16.0 / 9.0, &[]);
                 assert!(near(p.orientation() * DVec3::Z, head * DVec3::Z, 1e-12));
                 assert!(near(p.orientation() * DVec3::X, head * DVec3::X, 1e-12));
                 assert!(near(p.orientation() * DVec3::Y, head * DVec3::Y, 1e-12));
@@ -357,7 +389,7 @@ mod tests {
         for aspect in [16.0 / 9.0, 4.0 / 3.0, 9.0 / 16.0] {
             for corner in Corner::ALL {
                 for size in [Size::Small, Size::Large] {
-                    let p = pose(DQuat::IDENTITY, &view(), corner, size, aspect, 0);
+                    let p = pose(DQuat::IDENTITY, &view(), corner, size, aspect, &[]);
                     // As the eye sees it: from the eye, which is `view().eye` in the head frame.
                     let from_eye = p.position() - view().eye;
                     let yaw = from_eye.y.atan2(from_eye.x).to_degrees().abs();
@@ -383,7 +415,7 @@ mod tests {
     #[test]
     fn the_corners_are_where_they_are_called() {
         let at = |corner| {
-            let p = pose(DQuat::IDENTITY, &view(), corner, Size::Small, 16.0 / 9.0, 0).position();
+            let p = pose(DQuat::IDENTITY, &view(), corner, Size::Small, 16.0 / 9.0, &[]).position();
             (p.y > 0.0, p.z > view().eye.z)
         };
         assert_eq!(at(Corner::TopLeft), (true, true));
@@ -394,23 +426,54 @@ mod tests {
 
     #[test]
     fn large_is_wider_than_small() {
-        let small = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Small, 1.78, 0);
-        let large = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Large, 1.78, 0);
+        let small = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Small, 1.78, &[]);
+        let large = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Large, 1.78, &[]);
         assert!(large.width > small.width * 1.4);
     }
 
     #[test]
     fn a_second_window_is_stacked_not_on_top() {
-        let first = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Small, 1.78, 0);
-        let second = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Small, 1.78, 1);
+        let first = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Small, 1.78, &[]);
+        let second = pose(DQuat::IDENTITY, &view(), Corner::BottomRight, Size::Small, 1.78, &[1.78]);
         // Higher up, for a bottom corner; and by at least a picture's height.
         assert!(second.pitch > first.pitch);
         let height = first.width / 1.78;
         let apart = (second.position() - first.position()).length();
         assert!(apart >= height * 0.95, "overlaps: {apart} against a height of {height}");
-        let top = pose(DQuat::IDENTITY, &view(), Corner::TopRight, Size::Small, 1.78, 1);
-        let top_first = pose(DQuat::IDENTITY, &view(), Corner::TopRight, Size::Small, 1.78, 0);
+        let top = pose(DQuat::IDENTITY, &view(), Corner::TopRight, Size::Small, 1.78, &[1.78]);
+        let top_first = pose(DQuat::IDENTITY, &view(), Corner::TopRight, Size::Small, 1.78, &[]);
         assert!(top.pitch < top_first.pitch, "a top corner stacks downwards");
+    }
+
+    #[test]
+    fn as_many_as_the_view_holds_lie_beside_each_other_and_inside_it() {
+        // Each as the eye sees it: its middle and half its size, degrees.
+        let boxes = |corner, size: Size, shapes: &[f64]| -> Vec<[f64; 4]> {
+            (0..shapes.len())
+                .map(|n| {
+                    let from_eye = pose(DQuat::IDENTITY, &view(), corner, size, shapes[n], &shapes[..n]).position() - view().eye;
+                    let (across, up) = ((from_eye.y / from_eye.x).atan(), (from_eye.z / from_eye.length()).asin());
+                    [across.to_degrees(), up.to_degrees(), size.width_deg() * 0.5, height_deg(size, shapes[n]) * 0.5]
+                })
+                .collect()
+        };
+        let film = 16.0 / 9.0;
+        for (size, shapes) in [
+            (Size::Small, vec![film; 9]),
+            (Size::Large, vec![film; 4]),
+            (Size::Small, vec![9.0 / 16.0, film, film, film, 4.0 / 3.0]),
+            (Size::Large, vec![film, 4.0 / 3.0, film]),
+        ] {
+            for corner in Corner::ALL {
+                let all = boxes(corner, size, &shapes);
+                for (n, a) in all.iter().enumerate() {
+                    assert!(a[0].abs() + a[2] <= view().fov_deg.0 * 0.5 && a[1].abs() + a[3] <= view().fov_deg.1 * 0.5, "{corner:?} {size:?}: {n} leaves the view: {a:?}");
+                    for (m, b) in all.iter().enumerate().skip(n + 1) {
+                        assert!((a[0] - b[0]).abs() > a[2] + b[2] || (a[1] - b[1]).abs() > a[3] + b[3], "{corner:?} {size:?}: {m} lies on {n}: {b:?} on {a:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

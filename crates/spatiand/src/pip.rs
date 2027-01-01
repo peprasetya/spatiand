@@ -80,10 +80,12 @@ pub fn lock(
         .filter_map(|(i, w)| layout.pin_slot(&w.window).map(|slot| (slot, i)))
         .collect();
     pinned.sort_unstable();
-    for (n, (_, i)) in pinned.into_iter().enumerate() {
+    let mut before = Vec::with_capacity(pinned.len());
+    for (_, i) in pinned {
         let quad = &mut windows[i];
         let aspect = quad.pixels.0 as f64 / quad.pixels.1.max(1) as f64;
-        let pose = geometry::pose(head, view, settings.corner, settings.size, aspect, n);
+        let pose = geometry::pose(head, view, settings.corner, settings.size, aspect, &before);
+        before.push(aspect);
         quad.placement = Placement {
             yaw: pose.yaw,
             pitch: pose.pitch,
