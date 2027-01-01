@@ -100,7 +100,10 @@ impl X11Lock {
                         .map_err(|_| ())?,
                 )
                 .ok_or(())?;
-                if let Err(Errno::SRCH) = rustix::process::test_kill_process(pid) {
+                // spatiand: nor is that server dead while somebody has the number's socket. It may be that it cannot be
+                // seen from here, in a container with processes of its own and this `/tmp`: a server lost its lock to
+                // whoever tried the number there, who could not have it then.
+                if rustix::process::test_kill_process(pid) == Err(Errno::SRCH) && !is_somebodys(number) {
                     // no process whose pid equals the contents of the lockfile exists
                     // remove the lockfile and try grabbing it again
                     if let Ok(()) = ::std::fs::remove_file(filename) {
@@ -244,6 +247,27 @@ fn open_socket(addr: SocketAddrUnix) -> rustix::io::Result<UnixStream> {
 mod tests {
     use super::*;
     use std::os::{linux::net::SocketAddrExt, unix::net::{SocketAddr, UnixListener}};
+
+    /// (In a `/tmp` with a folder for the sockets, as there is where an X server runs or has run.)
+    #[test]
+    fn a_lock_whose_process_is_not_seen_is_kept_while_somebody_listens_there() {
+        if !std::path::Path::new("/tmp/.X11-unix").is_dir() {
+            return eprintln!("no folder for the sockets: not tried");
+        }
+        let number = 1_000_000 + std::process::id();
+        let (lock, socket) = (format!("/tmp/.X{number}-lock"), format!("/tmp/.X11-unix/X{number}"));
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        std::fs::write(&lock, format!("{:>10}\n", gone.id())).unwrap();
+        let listens = UnixListener::bind(&socket).unwrap();
+        assert!(X11Lock::grab(number).is_err());
+        assert!(std::fs::read_to_string(&lock).is_ok_and(|pid| pid.trim() == gone.id().to_string()), "its server's still");
+        drop(listens);
+        // (Nobody is there, and nothing is left of it but the file.)
+        drop(X11Lock::grab(number).expect("a dead server's"));
+        assert!(!std::path::Path::new(&lock).exists());
+        std::fs::remove_file(&socket).unwrap();
+    }
 
     #[test]
     fn a_socket_is_somebodys_until_they_let_go_of_it() {
