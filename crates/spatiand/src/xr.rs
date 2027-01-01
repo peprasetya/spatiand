@@ -365,12 +365,9 @@ pub fn tell_window_pinch(state: &Spatiand, window: &smithay::desktop::Window, sc
     window.toplevel().map(|t| t.wl_surface().clone()).is_some_and(|surface| tell_pinch(&surface, scale))
 }
 
-/// Hand a media key to a surface that said it is playing (`set_media_keys`): `false` when it
-/// did not, or cannot be told.
+/// Hand a media key to a surface that said it is playing (`set_media_keys`), or that was told of its
+/// press when it did (`crate::media_keys`, which asks): `false` when it cannot be told.
 pub fn tell_media_key(surface: &WlSurface, key: u32, pressed: bool) -> bool {
-    if !state_of(surface).media_keys {
-        return false;
-    }
     let object = with_states(surface, |states| states.data_map.get::<Object>().and_then(|o| o.0.lock().ok()?.clone()));
     match object.filter(|o| o.is_alive() && o.version() >= 12) {
         Some(object) => {

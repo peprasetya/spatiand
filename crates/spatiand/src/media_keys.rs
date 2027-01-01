@@ -13,6 +13,8 @@
 
 use std::time::{Duration, Instant};
 
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
 use crate::state::Spatiand;
 
 /// The kernel's numbers for the keys (`input-event-codes.h`), and the protocol's for each.
@@ -49,15 +51,19 @@ pub fn of(code: u32) -> Option<u32> {
 pub fn key(state: &mut Spatiand, code: u32, pressed: bool) -> bool {
     let Some(media) = of(code) else { return false };
     // A key held is told once: Android says a held key down again and again, and what holding
-    // one means is the player's to do.
-    static HELD: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
-    {
-        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let was = held.contains(&code);
-        if pressed == was {
-            return true;
+    // one means is the player's to do. And it is let go of where it was pressed, if it was
+    // anywhere: another may have begun to play since, or this one have stopped.
+    static HELD: std::sync::Mutex<Vec<(u32, Option<WlSurface>)>> = std::sync::Mutex::new(Vec::new());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let was = held.iter().position(|(c, _)| *c == code);
+    if !pressed {
+        if let Some((_, Some(surface))) = was.map(|at| held.remove(at)) {
+            crate::xr::tell_media_key(&surface, media, false);
         }
-        if pressed { held.push(code) } else { held.retain(|c| *c != code) }
+        return true;
+    }
+    if was.is_some() {
+        return true;
     }
     let focused = state.layout.focused_id();
     // Whatever says it is playing: the window typed into first, or else the newest.
@@ -70,11 +76,14 @@ pub fn key(state: &mut Spatiand, code: u32, pressed: bool) -> bool {
             crate::xr::state_of(&surface).media_keys.then_some((focused == Some(id), id, surface))
         })
         .max_by_key(|(focused, id, _)| (*focused, *id));
-    if let Some((_, _, surface)) = playing {
-        crate::xr::tell_media_key(&surface, media, pressed);
-        return true;
+    let surface = playing.map(|(_, _, surface)| surface);
+    if let Some(surface) = &surface {
+        crate::xr::tell_media_key(surface, media, true);
     }
-    if pressed && matches!(media, PLAY | PLAY_PAUSE) {
+    let nobody = surface.is_none();
+    held.push((code, surface));
+    drop(held);
+    if nobody && matches!(media, PLAY | PLAY_PAUSE) {
         start_spatireel(state);
     }
     true
@@ -116,5 +125,55 @@ mod tests {
         // The volume keys are the room's own, and a letter is a letter.
         assert_eq!(of(115), None);
         assert_eq!(of(30), None);
+    }
+
+    /// **A key held is let go of where it was pressed**, whatever has begun to play meanwhile, or has stopped.
+    #[test]
+    fn a_media_key_held_is_let_go_of_where_it_was_pressed() {
+        use crate::state::away_tests::{room, shown_window, turn, Client, Room};
+        use spatiand_proto::client::{spatiand_xr_surface_v1::SpatiandXrSurfaceV1, spatiand_xr_v1::SpatiandXrV1};
+        // (Keys no other test presses: those held are the process's.)
+        const FORWARD: u32 = 208;
+        const REWIND: u32 = 168;
+        let mut room = room();
+        let mut playing = |room: &mut Room| {
+            let mut client = Client::new(room);
+            let (surface, xdg, toplevel, _window) = shown_window(room, &mut client, 6);
+            let xr: SpatiandXrV1 = client.bind("spatiand_xr_v1", 13);
+            let object: SpatiandXrSurfaceV1 = xr.get_xr_surface(&surface, &client.queue.handle(), ());
+            object.set_media_keys(1);
+            surface.commit();
+            turn(room, &mut client);
+            (client, object, surface, (xdg, toplevel))
+        };
+        let (mut film, asks, surface, _film) = playing(&mut room);
+        assert!(key(&mut room.state, FORWARD, true));
+        // Music begins in a window that is newer, and has the keys from now on.
+        let (mut music, _asks, _surface, _music) = playing(&mut room);
+        assert!(key(&mut room.state, FORWARD, false));
+        assert!(key(&mut room.state, FORWARD, true));
+        assert!(key(&mut room.state, FORWARD, false));
+        turn(&mut room, &mut film);
+        turn(&mut room, &mut music);
+        assert_eq!(film.seen.media, [(7, 1), (7, 0)]);
+        assert_eq!(music.seen.media, [(7, 1), (7, 0)]);
+        drop((music, _asks, _surface, _music));
+        let _ = room.display.dispatch_clients(&mut room.state);
+        // The film comes to its beginning under the key, and nothing plays.
+        assert!(key(&mut room.state, REWIND, true));
+        asks.set_media_keys(0);
+        surface.commit();
+        turn(&mut room, &mut film);
+        assert!(key(&mut room.state, REWIND, false));
+        turn(&mut room, &mut film);
+        assert_eq!(film.seen.media[2..], [(8, 1), (8, 0)]);
+        // And a key pressed as nothing plays is let go of nowhere.
+        assert!(key(&mut room.state, REWIND, true));
+        asks.set_media_keys(1);
+        surface.commit();
+        turn(&mut room, &mut film);
+        assert!(key(&mut room.state, REWIND, false));
+        turn(&mut room, &mut film);
+        assert_eq!(film.seen.media.len(), 4);
     }
 }

@@ -3232,6 +3232,8 @@ pub(crate) mod away_tests {
         pub(crate) pasteable: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
         /// The forms its own copy has been asked for in.
         pub(crate) given: Vec<String>,
+        /// The media keys it was told of: which, and 1 as it went down or 0 as it came up.
+        pub(crate) media: Vec<(u32, u32)>,
         /// The serial its keyboard came to its window with, and the token it was given to call a
         /// window with (`xdg_activation_v1`).
         pub(crate) entered: Option<u32>,
@@ -4230,6 +4232,7 @@ pub(crate) mod away_tests {
             match event {
                 spatiand_xr_surface_v1::Event::LayerRefused { layer, .. } => seen.layers.extend(layer.into_result().ok().map(|layer| ("refused", layer))),
                 spatiand_xr_surface_v1::Event::LayerLost { layer } => seen.layers.extend(layer.into_result().ok().map(|layer| ("lost", layer))),
+                spatiand_xr_surface_v1::Event::MediaKey { key, pressed } => seen.media.push((key.into(), pressed)),
                 _ => {}
             }
         }
