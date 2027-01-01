@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>up</title>
+<!-- For tools/host-programs-e2e.py: a page that says what it is told by its title, a number before each. Its parts are
+     where the rig looks for them: 40 pixels to a row, in an application's window of its own, which has no bar above. -->
+<style>
+  body { margin: 0; font: 16px sans-serif }
+  .row { height: 40px } .row > * { position: absolute; height: 30px; box-sizing: border-box }
+  #chooses { left: 10px; width: 160px } #asks { left: 190px; width: 80px } #link { left: 290px; width: 80px }
+  #text { position: absolute; top: 40px; left: 10px; width: 400px; height: 80px; box-sizing: border-box }
+  #drag, #drop { position: absolute; top: 130px; width: 100px; height: 60px; border: 2px solid; box-sizing: border-box }
+  #drag { left: 10px } #drop { left: 210px }
+  #long { height: 4000px; background: linear-gradient(red, blue) }
+</style>
+<div class="row"><select id="chooses"></select><button id="asks">asks</button><a id="link" href="#here">a link</a></div>
+<textarea id="text"></textarea>
+<div id="drag" draggable="true">DRAG</div><div id="drop">DROP</div>
+<div style="height: 160px"></div><div id="long"></div>
+<script>
+  let told = 0, turned = 0, wheel = 0
+  const say = what => { document.title = ++told + ': ' + what }
+  for (let n = 0; n < 60; n++) chooses.add(new Option('choice ' + n))
+  chooses.onchange = () => say('chose ' + chooses.value)
+  asks.onclick = () => say('answered ' + confirm('Really?'))
+  link.onclick = () => say('link')
+  text.oninput = () => say('text ' + JSON.stringify(text.value.slice(0, 60)))
+  addEventListener('wheel', e => {
+    turned += Math.sign(e.deltaY)
+    clearTimeout(wheel)
+    wheel = setTimeout(() => { say('wheel ' + turned); turned = 0 }, 300)
+  }, { passive: true })
+  drag.ondragstart = e => e.dataTransfer.setData('text/plain', 'dragged')
+  drop.ondragover = e => e.preventDefault()
+  drop.ondrop = e => { e.preventDefault(); say('dropped ' + e.dataTransfer.getData('text/plain')) }
+  document.onfullscreenchange = () => say((document.fullscreenElement ? 'full ' : 'no longer full ') + innerWidth + 'x' + innerHeight)
+  addEventListener('keydown', e => { if (e.key == 'F2') say('size ' + innerWidth + 'x' + innerHeight) })
+</script>
