@@ -299,11 +299,12 @@ pub mod counts {
 
     use smithay::reexports::x11rb::connection::{Connection as _, RequestConnection as _};
     use smithay::reexports::x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, GetSelectionOwnerReply, WindowClass};
-    use smithay::reexports::x11rb::protocol::Event;
     use smithay::reexports::x11rb::rust_connection::RustConnection;
 
     pub struct Counts {
         x: RustConnection,
+        /// The number by which X knows its extension for such devices.
+        input: u8,
         /// How far the wheel had turned in all when X last said so: not known where the pointer has come since, or a button has
         /// gone down or up.
         last: Option<f64>,
@@ -327,14 +328,18 @@ pub mod counts {
             x.send_request_without_reply(&[IoSlice::new(&hears)], Vec::new()).unwrap().check().unwrap();
             x.map_window(window).unwrap();
             x.flush().unwrap();
-            Counts { x, last: None, notches: 0.0, told: 0 }
+            Counts { x, input, last: None, notches: 0.0, told: 0 }
         }
 
         /// What has come is counted.
         pub fn read(&mut self) -> f64 {
-            while let Some(event) = self.x.poll_for_event().unwrap() {
-                // (XInput's own are not taken apart by this library as it is built here.)
-                let Event::Unknown(said) = event else { continue };
+            // (As X says them: this library takes them apart where it is built with a program that asks for that, as winit does in a
+            // build of the whole workspace, and elsewhere not.)
+            while let Some((said, _)) = self.x.poll_for_raw_event_with_sequence().unwrap() {
+                const OF_AN_EXTENSION: u8 = 35;
+                if said[0] & 0x7f != OF_AN_EXTENSION || said[1] != self.input {
+                    continue;
+                }
                 let short = |at: usize| u16::from_le_bytes([said[at], said[at + 1]]) as usize;
                 let long = |at: usize| u32::from_le_bytes(said[at..at + 4].try_into().unwrap());
                 match (short(8), long(56)) {
