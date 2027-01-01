@@ -353,3 +353,21 @@ fn a_film_or_an_application_all_around_that_only_the_gpu_may_read_is_shown_as_it
         assert!(wrong < 2_000_000 / 20, "{name}: {wrong} of {} pixels are not the picture's", EYE.0 * EYE.1);
     }
 }
+
+#[test]
+fn what_is_told_once_of_a_window_is_kept_with_it_alone() {
+    let mut room = room();
+    let mut client = Client::new(&mut room);
+    let surfaces = [0, 1].map(|_| {
+        let (_, _, _, window) = shown_window(&mut room, &mut client, 6);
+        window.toplevel().expect("its toplevel").wl_surface().clone()
+    });
+    for surface in &surfaces {
+        assert_eq!([0, 0, 5, 0, 5, 7].map(|reason| note_once(reason, surface)), [true, false, true, false, false, true]);
+        assert_eq!([(4, 4), (4, 4), (8, 4), (4, 4)].map(|size| note_surface_size(surface, size)), [true, false, true, true]);
+        // In the surface's own memory, which goes when it does: nothing of it is anywhere else.
+        smithay::wayland::compositor::with_states(surface, |states| {
+            assert!(states.data_map.get::<Told>().is_some() && states.data_map.get::<SizeSeen>().is_some());
+        });
+    }
+}

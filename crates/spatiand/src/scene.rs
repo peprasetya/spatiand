@@ -6039,43 +6039,44 @@ pub fn sky_surface(
     None
 }
 
+/// The reasons told of a surface ([`note_once`]), a bit for each.
+struct Told(std::cell::Cell<u32>);
+
+/// A surface's size as last told ([`note_surface_size`]).
+struct SizeSeen(std::cell::Cell<Option<(u32, u32)>>);
+
 /// Say whether this surface's failure to draw is worth mentioning yet.
 ///
 /// Once per surface *per reason*, and the "per reason" is not decoration. Sharing one memo
 /// across the three ways a window can fail to draw meant only the first of them could ever be
 /// reported — so a window that got past the texture and then fell at the placement said
 /// nothing at all, and the search went looking in the wrong half of the function.
+///
+/// Kept with the surface, and gone with it: kept apart by the surface's name, each menu and
+/// window there ever was stayed on the list for as long as the room ran.
 fn note_once(
     reason: u8,
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
 ) -> bool {
-    use smithay::reexports::wayland_server::Resource;
-    thread_local! {
-        static TOLD: std::cell::RefCell<std::collections::HashSet<(
-            u8,
-            smithay::reexports::wayland_server::backend::ObjectId,
-        )>> = std::cell::RefCell::new(std::collections::HashSet::new());
-    }
-    TOLD.with(|told| told.borrow_mut().insert((reason, surface.id())))
+    smithay::wayland::compositor::with_states(surface, |states| {
+        let told = &states.data_map.get_or_insert(|| Told(std::cell::Cell::new(0))).0;
+        let before = told.replace(told.get() | 1 << reason);
+        before & 1 << reason == 0
+    })
 }
 
 /// Remember a window's surface size, and say whether it has just changed.
 ///
 /// A memo for the log and nothing else, which is why it lives here rather than in
 /// `WindowLayout`: nothing reads it, and putting it in the layout would suggest something does.
-/// Without it this logs seventy-two times a second.
+/// Without it this logs seventy-two times a second. Kept with the surface, as [`note_once`]'s is.
 fn note_surface_size(
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     pixels: (u32, u32),
 ) -> bool {
-    use smithay::reexports::wayland_server::Resource;
-    thread_local! {
-        static SEEN: std::cell::RefCell<std::collections::HashMap<
-            smithay::reexports::wayland_server::backend::ObjectId,
-            (u32, u32),
-        >> = std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    SEEN.with(|seen| seen.borrow_mut().insert(surface.id(), pixels) != Some(pixels))
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states.data_map.get_or_insert(|| SizeSeen(std::cell::Cell::new(None))).0.replace(Some(pixels)) != Some(pixels)
+    })
 }
 
 /// A window's quad in the world, for ray-casting against.
