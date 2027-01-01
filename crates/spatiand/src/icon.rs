@@ -40,14 +40,25 @@ pub fn load(path: &Path, size: u32) -> Option<TextImage> {
     }
 }
 
+/// The most an icon packed as SVGZ may unpack to, and each picture in it: more than any icon is. An
+/// installed package's, or a host's, of a megabyte unpacked to a gigabyte, in the room's own memory.
+const ICON_BYTES: u64 = 16 << 20;
+
 fn load_svg(path: &Path, size: u32) -> Option<TextImage> {
     let data = std::fs::read(path).ok()?;
+    let data = spatiand_render::drawing::unpacked(&data, ICON_BYTES)
+        .map_err(|why| log::warn!("the icon {} is not read: {why}", path.display()))
+        .ok()?;
     let mut options = usvg::Options::default();
     // Some icons reference their own directory for embedded images.
     options.resources_dir = path.parent().map(|p| p.to_path_buf());
     // (usvg 0.51: fonts are found through a resolver beside the options, no longer inside them.)
     static FONT: OnceLock<usvg::FontdbResolver> = OnceLock::new();
-    let resolvers = usvg::Resolvers { font: FONT.get_or_init(|| usvg::FontdbResolver::new(fonts)), ..Default::default() };
+    let resolvers = usvg::Resolvers {
+        font: FONT.get_or_init(|| usvg::FontdbResolver::new(fonts)),
+        image_href: spatiand_render::drawing::pictures(ICON_BYTES),
+        ..Default::default()
+    };
 
     let tree = usvg::Tree::from_data(&data, &options, &resolvers).ok()?;
     let tree_size = tree.size();
@@ -332,6 +343,23 @@ mod tests {
         let answers = collect(&mut loader, 1);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(answers[0].1.is_some());
+    }
+
+    #[test]
+    fn a_packed_icon_is_drawn_and_not_unpacked_without_end() {
+        let dir = std::env::temp_dir().join(format!("spatiand-icon-packed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("packed.svg");
+        std::fs::write(dir.join("square.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"##).unwrap();
+        // The drawing, and so many spaces after it, packed.
+        let drawn = |spaces: u64| {
+            let script = format!("(cat square.svg; head -c {spaces} /dev/zero | tr '\\0' ' ') | gzip > packed.svg");
+            assert!(std::process::Command::new("sh").arg("-c").arg(script).current_dir(&dir).status().unwrap().success());
+            load(&path, 16).is_some()
+        };
+        assert!(drawn(0), "a packed one was not drawn");
+        assert!(!drawn(ICON_BYTES), "unpacked past what an icon is read to");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

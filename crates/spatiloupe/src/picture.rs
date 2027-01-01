@@ -638,8 +638,8 @@ fn drawing_options(folder: Option<&Path>) -> (resvg::usvg::Options, resvg::usvg:
     static FONT: std::sync::OnceLock<resvg::usvg::FontdbResolver> = std::sync::OnceLock::new();
     let own = folder.map(|f| if f.as_os_str().is_empty() { Path::new(".") } else { f }).and_then(|f| f.canonicalize().ok());
     let options = resvg::usvg::Options { resources_dir: own.clone(), ..Default::default() };
-    let mut resolvers = resvg::usvg::Resolvers { font: FONT.get_or_init(|| resvg::usvg::FontdbResolver::new(fonts)), ..Default::default() };
-    let read = resvg::usvg::ImageHrefResolver::default_string_resolver();
+    let mut resolvers = resvg::usvg::Resolvers { font: FONT.get_or_init(|| resvg::usvg::FontdbResolver::new(fonts)), image_href: spatiand_render::drawing::pictures(DRAWING_BYTES), ..Default::default() };
+    let read = std::mem::replace(&mut resolvers.image_href.resolve_string, Box::new(|_, _, _| None));
     resolvers.image_href.resolve_string = Box::new(move |href: &str, options: &resvg::usvg::Options, resolvers: &resvg::usvg::Resolvers| {
         let own = own.as_ref()?;
         let at = own.join(href).canonicalize().ok().filter(|at| at.starts_with(own) && at.is_file());
@@ -696,23 +696,8 @@ fn drawn(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, S
 /// The most a packed drawing (SVGZ) may unpack to.
 const DRAWING_BYTES: u64 = 256 << 20;
 
-/// A drawing's text: as it is, or unpacked, where it is packed -- by us, up to `most`: its reader
-/// unpacks one however long it is, a megabyte of it a gigabyte.
-fn unpacked(bytes: &[u8], most: u64) -> Result<std::borrow::Cow<'_, [u8]>, String> {
-    use std::io::Read;
-    if !bytes.starts_with(&[0x1F, 0x8B]) {
-        return Ok(bytes.into());
-    }
-    let mut text = Vec::new();
-    flate2::read::GzDecoder::new(bytes).take(most + 1).read_to_end(&mut text).map_err(|e| e.to_string())?;
-    if text.len() as u64 > most {
-        return Err("it unpacks to more than SpatiLoupe reads".into());
-    }
-    Ok(text.into())
-}
-
 fn drawn_here(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, String> {
-    let bytes = &*unpacked(bytes, DRAWING_BYTES)?;
+    let bytes = &*spatiand_render::drawing::unpacked(bytes, DRAWING_BYTES)?;
     let (options, resolvers) = drawing_options(folder);
     let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|e| e.to_string())?;
     let size = tree.size();
@@ -951,11 +936,9 @@ mod tests {
         };
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#ff0000"/></svg>"##;
         assert_eq!(drawn(&packed(svg), 200, None).map(|p| (p.width, p.height)), Ok((200, 100)));
-        let long = packed(&(svg.to_string() + &" ".repeat(100_000)));
-        assert!(long.len() < 1000);
-        assert!(unpacked(&long, 100_000).is_err_and(|e| e.contains("more than SpatiLoupe reads")));
-        assert_eq!(unpacked(&long, 200_000).map(|t| t.len()), Ok(svg.len() + 100_000));
-        assert!(unpacked(&long[..long.len() / 2], 200_000).is_err());
+        // Longer than one is read to (`spatiand_render::drawing`): not drawn, and not unpacked whole.
+        let long = packed(&(svg.to_string() + &" ".repeat(DRAWING_BYTES as usize)));
+        assert!(drawn(&long, 200, None).is_err_and(|e| e.contains("more than the 256 MB")));
     }
 
     #[test]
