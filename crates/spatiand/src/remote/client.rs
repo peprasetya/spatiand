@@ -41,6 +41,46 @@ pub struct Part {
     pub beside: Vec<(i32, i32, i32, i32)>,
 }
 
+/// What a host has said of one window's pictures, each [`Part`] with the time of the picture that it begins with. What is said and
+/// what is shown come by ways of their own, and either may be here first.
+#[derive(Default)]
+pub struct Parts {
+    /// Said of pictures that are not here yet, in their order.
+    waiting: std::collections::VecDeque<(i64, Part)>,
+    /// The picture that is shown.
+    shown: Option<i64>,
+}
+
+impl Parts {
+    /// How many wait at most.
+    const MOST: usize = 32;
+
+    /// It is said, of the picture captured at `from` and those after it. Given back where that one is shown already: **the surface is
+    /// to be told at once**, as no other picture comes of a window that stands still, and a menu that came into it was not seen.
+    pub fn said(&mut self, from: u64, part: Part) -> Option<Part> {
+        let from = from.min(i64::MAX as u64) as i64;
+        if self.shown.is_some_and(|shown| from <= shown) {
+            return Some(part);
+        }
+        // (A host that said more of these than pictures: the oldest are overtaken anyway.)
+        if self.waiting.len() >= Self::MOST {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((from, part));
+        None
+    }
+
+    /// The picture captured at `at` is about to be shown: what was said of it, or last before it, if that has not been told yet.
+    pub fn with(&mut self, at: i64) -> Option<Part> {
+        self.shown = Some(at);
+        let mut due = None;
+        while self.waiting.front().is_some_and(|(from, _)| *from <= at) {
+            due = self.waiting.pop_front();
+        }
+        due.map(|(_, part)| part)
+    }
+}
+
 /// A [`Part`] as a surface is told it, for a picture of one size: checked against that picture,
 /// with nothing left to go wrong in the saying.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +230,8 @@ pub struct Window {
     /// which is every window whose pictures are of its own size and of whose parts its host says
     /// nothing -- its surface is told nothing at all, as before there were any.
     told_part: Option<Fitted>,
+    /// The size of the picture that is shown.
+    shown: Option<(u32, u32)>,
     /// Its `wp_viewport`, once a picture was shown at another size than its own.
     viewport: Option<wp_viewport::WpViewport>,
     /// On Android, what stands in for the picture: see [`Placeholder`].
@@ -443,6 +485,7 @@ impl Client {
                 part: None,
                 said_size: None,
                 told_part: None,
+                shown: None,
                 viewport: None,
                 #[cfg(any(target_os = "android", target_os = "macos"))]
                 placeholder: None,
@@ -522,6 +565,16 @@ impl Client {
         }
     }
 
+    /// The same of the picture that is shown already.
+    pub fn set_part_now(&mut self, id: u32, part: Part) {
+        self.set_part(id, Some(part));
+        let Some(picture) = self.windows.get(&id).and_then(|window| window.shown) else { return };
+        self.tell_part(id, picture);
+        if let Some(window) = self.windows.get(&id) {
+            window.surface.commit();
+        }
+    }
+
     /// The size a window's stream is of, as its host says it (`HostMessage::Stream`): what is
     /// larger in a picture of it is the codec's padding, and is not shown ([`unpadded`]).
     pub fn set_size(&mut self, id: u32, size: (u32, u32)) {
@@ -535,6 +588,7 @@ impl Client {
     fn tell_part(&mut self, id: u32, picture: (u32, u32)) {
         let handle = self.handle.clone();
         let Some(window) = self.windows.get_mut(&id) else { return };
+        window.shown = Some(picture);
         let size = unpadded(window.said_size, picture);
         let mut want = match window.part.as_ref().map(|part| part.fitted(picture)) {
             Some(fitted) if fitted != Fitted::whole(picture) => fitted,
@@ -1545,7 +1599,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, held_modifiers, unpadded, Fitted, Part};
+    use super::{cut, held_modifiers, unpadded, Fitted, Part, Parts};
 
     /// What is cut fits, is cut between two characters as they are seen, and says that it was.
     #[test]
@@ -1586,6 +1640,22 @@ mod tests {
         // Nothing to show is nothing said.
         assert_eq!(Part::default().fitted((800, 600)), Fitted::whole((800, 600)));
         assert_eq!(Part { across: (40000, 600), ..part.clone() }.fitted((1472, 1318)), Fitted::whole((1472, 1318)));
+    }
+
+    /// What is said of a picture is told with it, and at once where the picture was here first.
+    #[test]
+    fn a_part_is_told_with_its_picture_whichever_comes_first() {
+        let part = |n: u32| Part { across: (n, n), ..Part::default() };
+        let mut parts = Parts::default();
+        assert_eq!(parts.said(20, part(1)), None, "its picture is to come");
+        assert_eq!(parts.with(10), None, "one from before it");
+        assert_eq!(parts.with(20), Some(part(1)));
+        assert_eq!(parts.with(30), None, "told already");
+        assert_eq!(parts.said(30, part(2)), Some(part(2)), "its picture is shown");
+        // Of two said since, the newest that is not of a later picture.
+        assert_eq!([parts.said(40, part(3)), parts.said(50, part(4)), parts.said(60, part(5))], [None, None, None]);
+        assert_eq!(parts.with(55), Some(part(4)));
+        assert_eq!(parts.with(60), Some(part(5)));
     }
 
     /// While the capture is being made to fit: the window and the card squeezed into a picture

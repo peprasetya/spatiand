@@ -11,7 +11,7 @@
 //! one with the keyboard, or the newest.
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Rectangle};
 use smithay::xwayland::X11Surface;
 use spatiand_stream::WindowId;
 
@@ -47,13 +47,15 @@ fn choose(
 
 /// Where in its window's picture a menu is drawn, or `None` for one not to be shown.
 ///
-/// Where the X server has it, as seen from the window's corner -- and moved inside the picture
-/// where it would hang off it, since there is nowhere outside to draw. A press on it is told in
-/// the menu's own coordinates, so being moved here does not move what is pressed.
+/// Where the X server has it, as seen from the window's corner -- and moved inside the window where it would hang off it
+/// and fits there. One that is larger than the window stays where it is and hangs past the edge, for a session that shows
+/// it there (`beside`); for any other its beginning is shown. A press on it is told in the menu's own coordinates, so being
+/// moved here does not move what is pressed.
 fn place(
     menu: Rectangle<i32, Logical>,
     window: Rectangle<i32, Logical>,
-) -> Option<Point<i32, Logical>> {
+    beside: bool,
+) -> Option<Rectangle<i32, Logical>> {
     // Some toolkits keep windows of one pixel, or wholly off the screen, for their own use.
     if menu.size.w <= 1 || menu.size.h <= 1 {
         return None;
@@ -61,15 +63,9 @@ fn place(
     if menu.loc.x + menu.size.w <= 0 || menu.loc.y + menu.size.h <= 0 {
         return None;
     }
-    let room: Size<i32, Logical> = window.size;
+    let along = |at: i32, menu: i32, window: i32| if beside && menu > window { at } else { at.min(window - menu) }.max(0);
     let at = menu.loc - window.loc;
-    Some(
-        (
-            at.x.min(room.w - menu.size.w).max(0),
-            at.y.min(room.h - menu.size.h).max(0),
-        )
-            .into(),
-    )
+    Some(Rectangle::new((along(at.x, menu.size.w, window.size.w), along(at.y, menu.size.h, window.size.h)).into(), menu.size))
 }
 
 impl Host {
@@ -145,20 +141,19 @@ impl Host {
     }
 
     /// The menus shown on a window, oldest first, each with its place in the window's picture.
-    pub fn x11_menus_on(&self, window: WindowId) -> Vec<(WlSurface, Point<i32, Logical>)> {
-        let Some(rect) = self
+    pub fn x11_menus_on(&self, window: WindowId) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+        let Some((rect, beside)) = self
             .windows
             .iter()
             .find(|t| t.id == window)
-            .and_then(|t| t.window.x11_surface())
-            .map(|x| x.geometry())
+            .and_then(|t| Some((t.window.x11_surface()?.geometry(), self.hangs_past(t))))
         else {
             return Vec::new();
         };
         self.x11_menus
             .iter()
             .filter(|m| m.owner == Some(window))
-            .filter_map(|m| Some((m.surface.wl_surface()?, place(m.surface.geometry(), rect)?)))
+            .filter_map(|m| Some((m.surface.wl_surface()?, place(m.surface.geometry(), rect, beside)?)))
             .collect()
     }
 
@@ -193,19 +188,33 @@ mod tests {
     #[test]
     fn a_menu_is_drawn_where_it_is_and_kept_inside_its_window() {
         let window = rect(0, 0, 1280, 800);
-        assert_eq!(place(rect(100, 200, 150, 300), window), Some((100, 200).into()));
-        // Hanging off the right and bottom, and off the top left.
-        assert_eq!(place(rect(1200, 700, 150, 300), window), Some((1130, 500).into()));
-        assert_eq!(place(rect(-20, -10, 150, 300), window), Some((0, 0).into()));
-        // Taller than the window: its top is shown.
-        assert_eq!(place(rect(10, 50, 150, 900), window), Some((10, 0).into()));
+        for beside in [false, true] {
+            assert_eq!(place(rect(100, 200, 150, 300), window, beside), Some(rect(100, 200, 150, 300)));
+            // Hanging off the right and bottom, and off the top left.
+            assert_eq!(place(rect(1200, 700, 150, 300), window, beside), Some(rect(1130, 500, 150, 300)));
+            assert_eq!(place(rect(-20, -10, 150, 300), window, beside), Some(rect(0, 0, 150, 300)));
+        }
+    }
+
+    /// **One that its window is too small for**: shown where it is, past the edge, to a session that shows that; its top to any other.
+    #[test]
+    fn a_menu_larger_than_its_window_hangs_past_the_edge() {
+        let window = rect(0, 0, 600, 400);
+        assert_eq!(place(rect(10, 50, 150, 620), window, true), Some(rect(10, 50, 150, 620)));
+        assert_eq!(place(rect(10, 50, 150, 620), window, false), Some(rect(10, 0, 150, 620)));
+        // Across and down apart: the one it fits in is kept to.
+        assert_eq!(place(rect(500, 50, 150, 620), window, true), Some(rect(450, 50, 150, 620)));
+        // Never before the corner, where no picture is.
+        assert_eq!(place(rect(10, -30, 150, 620), window, true), Some(rect(10, 0, 150, 620)));
     }
 
     #[test]
     fn a_window_a_toolkit_parks_out_of_sight_is_not_shown() {
         let window = rect(0, 0, 1280, 800);
-        assert_eq!(place(rect(10, 10, 1, 1), window), None);
-        assert_eq!(place(rect(-1000, -1000, 200, 200), window), None);
+        for beside in [false, true] {
+            assert_eq!(place(rect(10, 10, 1, 1), window, beside), None);
+            assert_eq!(place(rect(-1000, -1000, 200, 200), window, beside), None);
+        }
     }
 
     #[test]

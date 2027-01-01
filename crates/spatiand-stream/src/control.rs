@@ -199,8 +199,17 @@ pub enum ClientMessage {
     /// taken back and a key frame of it is sent at once. Only said to a host that says it reads it
     /// ([`HostMessage::Welcome`]'s `reads_away`); one that never hears it is as it was before.
     ///
-    /// Last, and must stay so: a host built before it passes it over.
+    /// After `LinkHad`: a host built before it passes it over.
     Away { #[serde(deserialize_with = "crate::listed")] windows: Vec<WindowId> },
+    /// **What this session does with what a host says, that one built before this did not**: said once, after `Hello`, to
+    /// every host. To a session that never says it, a host sends what it sent before.
+    ///
+    /// `beside`: it shows what hangs past a window's edge ([`HostMessage::Part`]). A host that draws an application's menus
+    /// into its window's own picture then lets one that the window is too small for hang past the edge, and makes the
+    /// picture as much larger; else the menu is kept inside the window, and cut off there.
+    ///
+    /// Last, and must stay so: a host built before it passes it over.
+    Reads { beside: bool },
 }
 
 /// What the host sends.
@@ -339,7 +348,9 @@ pub enum HostMessage {
     /// Said before the `Stream` it goes with when the picture's size changes too, so that
     /// the first picture of the new size is already known for what it is.
     ///
-    /// Last, and must stay so: a session built before it reports it as unknown, and shows
+    /// A Linux host says it only to a session that says it shows what hangs there ([`ClientMessage::Reads`]'s `beside`).
+    ///
+    /// After `Held`: a session built before it reports it as unknown, and shows
     /// the whole picture as the window, as before.
     Part {
         window: WindowId,
@@ -909,6 +920,7 @@ mod tests {
             ClientMessage::LinkHad { id: 8 },
             ClientMessage::Away { windows: vec![] },
             ClientMessage::Away { windows: vec![WindowId(3), WindowId(9)] },
+            ClientMessage::Reads { beside: true },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -1248,6 +1260,16 @@ mod tests {
             serde_json::from_str::<HostMessage>(r#"{"Welcome":{"version":3,"host":"m","reattached":false,"reads_away":true}}"#).unwrap(),
             HostMessage::Welcome { version: 3, host: "m".into(), reattached: false, reads_away: true }
         );
+    }
+
+    /// `Reads` comes after `Away`: a host built before it reports it as unknown, and sends what it did.
+    #[test]
+    fn what_a_session_reads_is_a_message_an_older_host_passes_over() {
+        let away = crate::to_bytes(&ClientMessage::Away { windows: vec![] }).unwrap();
+        let reads = crate::to_bytes(&ClientMessage::Reads { beside: true }).unwrap();
+        assert_eq!(reads[0], away[0] + 1);
+        // And as the Mac's host hands it to its app.
+        assert_eq!(serde_json::to_string(&ClientMessage::Reads { beside: true }).unwrap(), r#"{"Reads":{"beside":true}}"#);
     }
 
     /// `says_had` came after `opens`: either end may have been built before it.

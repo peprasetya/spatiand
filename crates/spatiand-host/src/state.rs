@@ -90,6 +90,8 @@ pub struct Tracked {
     /// It may have asked to be told when to draw again, and has not been: what the loop wakes for when that is due
     /// (`pace`). An application asks with a commit, so each commit is taken for that.
     pub asks: bool,
+    /// What the session was last told of what hangs beside it (`beside`).
+    pub told: Option<crate::beside::Picture>,
 }
 
 /// An application that was asked for, and is started when its sink has had the time to be there and its default browser
@@ -228,6 +230,8 @@ pub struct Host {
     /// Whether the session attached now said it opens links (`ClientMessage::Links`). False until
     /// it says so, and again when it goes or another comes.
     pub session_opens_links: bool,
+    /// Whether it said it shows what hangs past a window's edge (`ClientMessage::Reads`): `beside`.
+    pub session_shows_beside: bool,
     /// The event loop, which serving an X11 selection needs in order to wait on a pipe.
     pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Host>,
     /// Windows that have appeared or gone since the last time anyone looked.
@@ -384,6 +388,7 @@ impl Host {
             out: None,
             links: None,
             session_opens_links: false,
+            session_shows_beside: false,
             loop_handle: loop_handle.clone(),
             arrived: Vec::new(),
             departed: Vec::new(),
@@ -500,6 +505,7 @@ impl Host {
             last_commit: None,
             // (What it has committed before it was known whose it is.)
             asks: true,
+            told: None,
         });
         self.arrived.push(id);
     }
@@ -801,7 +807,7 @@ impl CompositorHandler for Host {
 }
 
 impl Host {
-    /// Where a popup goes, kept within its window's rectangle.
+    /// Where a popup goes: within its window's rectangle, where it fits there.
     fn unconstrained(
         &self,
         popup: &PopupSurface,
@@ -818,9 +824,13 @@ impl Host {
         else {
             return positioner.get_geometry();
         };
+        let (size, parent_at) = (window.window.geometry().size, smithay::desktop::get_popup_toplevel_coords(&kind));
+        if self.hangs_past(window) {
+            return crate::beside::place(positioner, size, parent_at);
+        }
         // The window's rectangle, in the coordinates of this popup's parent.
-        let mut target = smithay::utils::Rectangle::from_size(window.window.geometry().size);
-        target.loc -= smithay::desktop::get_popup_toplevel_coords(&kind);
+        let mut target = smithay::utils::Rectangle::from_size(size);
+        target.loc -= parent_at;
         positioner.get_unconstrained_geometry(target)
     }
 }
@@ -873,10 +883,10 @@ impl XdgShellHandler for Host {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        // **Kept inside its window.** A context menu is drawn into the window's own picture —
-        // there is nowhere else for it to go — so one that hangs past the edge would be cut
-        // off. The positioner's own rules (flip, slide, resize) move it back inside, which is
-        // what a desktop does at the edge of the screen.
+        // **Kept inside its window, where it fits there.** A context menu is drawn into the window's
+        // own picture, and the positioner's own rules (flip, slide) move one that would hang past the
+        // edge back inside, which is what a desktop does at the edge of the screen. One that is larger
+        // than the window hangs past it (`beside`), or is made smaller for a session that cannot show that.
         let geometry = self.unconstrained(&surface, &positioner);
         log::debug!("a menu opened at {:?}", geometry);
         surface.with_pending_state(|state| {

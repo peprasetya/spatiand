@@ -28,6 +28,7 @@ mod appcontrol;
 mod audio;
 mod awake;
 mod away;
+mod beside;
 mod clipboard;
 mod closing;
 mod xwayland;
@@ -54,6 +55,9 @@ mod nodes;
 mod pace;
 mod pad;
 mod pair;
+/// Where a menu goes: the room's file.
+#[path = "../../spatiand/src/popup_place.rs"]
+mod popup_place;
 mod portal;
 mod pose;
 mod proof;
@@ -784,6 +788,7 @@ fn run_host(
                         disk.left();
                         links_left(&mut host);
                         away::set(&mut host, &[]);
+                        host.nothing_is_told();
                         if paired.contains(&who) {
                             log::info!("{} is a session this host knows", who.short());
                             admitted = true;
@@ -857,6 +862,7 @@ fn run_host(
                         links_left(&mut host);
                         // What it had put away goes with it.
                         away::set(&mut host, &[]);
+                        host.nothing_is_told();
                         attached = false;
                         // What the session was holding goes with it. What was copied here
                         // stays, so a paste between two applications on this machine still
@@ -1468,20 +1474,16 @@ fn run_host(
 
         // --- encode whatever is new, for whoever is listening ---
         if let (Some(renderer), true) = (renderer.as_mut(), net.is_some() && attached || encoded_file.is_some()) {
-            let work: Vec<(u32, smithay::desktop::Window, (u32, u32), u64)> = host
+            let work: Vec<(u32, smithay::desktop::Window, beside::Picture, u64)> = host
                 .windows
                 .iter()
                 // Nothing of a window the room has put away (`away`).
                 .filter(|tracked| !host.away.contains(&tracked.id))
                 .filter_map(|tracked| {
                     state::surface_of(&tracked.window)?;
-                    let size = tracked.window.geometry().size;
-                    Some((
-                        tracked.id.0,
-                        tracked.window.clone(),
-                        (size.w.max(0) as u32, size.h.max(0) as u32),
-                        tracked.commits,
-                    ))
+                    // As large as the window, and as what hangs past its edge.
+                    let was = streams.get(&tracked.id.0).map(|s| (s.encoder.width, s.encoder.height));
+                    Some((tracked.id.0, tracked.window.clone(), host.picture_of(tracked, was), tracked.commits))
                 })
                 .collect();
             // The host's own ceiling, lowered to what the session says its link can take.
@@ -1491,12 +1493,13 @@ fn run_host(
             // Each window's share of the ceiling, for the windows there are now.
             let budget: HashMap<u32, u32> = {
                 let sized: Vec<(WindowId, (u32, u32))> =
-                    work.iter().map(|(id, _, size, _)| (WindowId(*id), *size)).collect();
+                    work.iter().map(|(id, _, picture, _)| (WindowId(*id), picture.size)).collect();
                 let shares = budget::shares(ceiling, &sized, host.session_focus);
                 sized.iter().map(|(id, _)| id.0).zip(shares).collect()
             };
             let mut reset = false;
-            for (id, window, size, commits) in work {
+            for (id, window, picture, commits) in work {
+                let size = picture.size;
                 if size.0 == 0 || size.1 == 0 {
                     continue;
                 }
@@ -1584,8 +1587,12 @@ fn run_host(
                             }
                             stream.not_before = Some(pacer.end_of_slot(WindowId(id), now, interval));
                         }
-                        if is_new {
-                            if let (Some(net), true) = (&net, attached) {
+                        if let (Some(net), true) = (&net, attached) {
+                            // Which part of it is the window, before the stream that this is the first picture of.
+                            if let Some(part) = host.to_say_of(WindowId(id), &picture, now.as_micros() as u64) {
+                                net.send(ToSession::Control(part));
+                            }
+                            if is_new {
                                 net.send(ToSession::Control(HostMessage::Stream {
                                     window: WindowId(id),
                                     codec,
@@ -2329,6 +2336,8 @@ fn said(
                 links.sent.says_had = says_had;
             }
         }
+        // From now on a menu that its window is too small for hangs past the edge (`beside`).
+        Says::Reads { beside } => host.session_shows_beside = beside,
         // It has that link: not one to be opened here when it goes.
         Says::LinkHad { id } => {
             if let Some(links) = host.links.as_mut() {
@@ -2627,7 +2636,7 @@ fn encode_window(
     window: &smithay::desktop::Window,
     menus: &[(
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-        smithay::utils::Point<i32, smithay::utils::Logical>,
+        smithay::utils::Rectangle<i32, smithay::utils::Logical>,
     )],
     size: (u32, u32),
     pts_ms: i64,

@@ -82,9 +82,6 @@ struct Stream {
     viewports: std::collections::VecDeque<(i64, u32)>,
 }
 
-/// How many parts said of a window's pictures wait for their pictures at most: see `parts`.
-const PARTS_WAITING: usize = 32;
-
 /// How many recent viewports and frames are remembered for matching a picture to its head: at the
 /// glasses' rate, several seconds, far longer than anything is in flight.
 const REMEMBERED: usize = 512;
@@ -424,9 +421,8 @@ async fn serve(
     let mut presented: HashMap<u32, (spatiand_stream::Eyes, spatiand_stream::Layer)> =
         HashMap::new();
     // Which part of each window's pictures is the window, as its host said it
-    // (`HostMessage::Part`), waiting for the picture each begins with: the time that picture
-    // was captured at, and the part. Told the window with that picture, never before it.
-    let mut parts: HashMap<u32, std::collections::VecDeque<(i64, client::Part)>> = HashMap::new();
+    // (`HostMessage::Part`): told the window with the picture it is said of, never before it.
+    let mut parts: HashMap<u32, client::Parts> = HashMap::new();
     // Resizes, held back a little. A drag configures the window on every frame, and the host
     // builds a new encoder for every size it is told — so the whole drag would be a stream of
     // rebuilt encoders and keyframes. One every `RESIZE_EVERY`, and the last one always.
@@ -487,6 +483,8 @@ async fn serve(
         // And this device says of each when SpatiMesh has it (`LinkHad` below): one that was on its
         // way as the connection died, or still waited here, is then opened there, and not nowhere.
         say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some(), says_had: true });
+        // And that a menu its window is too small for may hang past the edge (`Part` below).
+        say(&out, ClientMessage::Reads { beside: true });
         // Spatiand's applications' settings, the same here and there: what this machine has,
         // said at once; a host that knows of it answers, one that does not ignores it. The room's one
         // list of them, which the side links have too ([`super::side`]), and not on this thread.
@@ -719,13 +717,10 @@ async fn serve(
                                     super::density_said(&config.host, pixels_per_point);
                                 }
                                 HostMessage::Part { window, from, source, across, inside, beside } => {
-                                    let waiting = parts.entry(window.0).or_default();
-                                    // (A host that said more of these than pictures: the
-                                    // oldest are overtaken anyway.)
-                                    if waiting.len() >= PARTS_WAITING {
-                                        waiting.pop_front();
+                                    let part = client::Part { source, across, inside, beside };
+                                    if let Some(part) = parts.entry(window.0).or_default().said(from, part) {
+                                        client.set_part_now(window.0, part);
                                     }
-                                    waiting.push_back((from.min(i64::MAX as u64) as i64, client::Part { source, across, inside, beside }));
                                 }
                                 HostMessage::Offered { window, title } => {
                                     super::offered_said(&config.host, window.0, title, false);
@@ -1137,17 +1132,10 @@ async fn serve(
                                 client.set_frame_pose(*id, seq, orientation);
                                 turned += 1;
                             }
-                            // Which part of it is the window, if its host has said so of this
-                            // picture or one before it: the newest said that is not of a later
-                            // picture. Before the picture is attached, as it goes with it.
-                            if let Some(waiting) = parts.get_mut(id) {
-                                let mut due = None;
-                                while waiting.front().is_some_and(|(from, _)| *from <= picture.timestamp) {
-                                    due = waiting.pop_front();
-                                }
-                                if let Some((_, part)) = due {
-                                    client.set_part(*id, Some(part));
-                                }
+                            // Which part of it is the window, if its host has said so. Before the
+                            // picture is attached, as it goes with it.
+                            if let Some(part) = parts.entry(*id).or_default().with(picture.timestamp) {
+                                client.set_part(*id, Some(part));
                             }
                             if let Err(e) = client.show(*id, converted) {
                                 log::error!("remote: window {id}: {e}");

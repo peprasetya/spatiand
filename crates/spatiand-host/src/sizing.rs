@@ -30,7 +30,8 @@ pub fn at_most(most: (u32, u32)) {
     let _ = MOST.set(most);
 }
 
-fn most() -> (u32, u32) {
+/// The most that the encoder takes, as far as it is known.
+pub fn most() -> (u32, u32) {
     MOST.get().copied().unwrap_or(LARGEST)
 }
 

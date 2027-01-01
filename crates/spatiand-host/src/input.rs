@@ -116,7 +116,7 @@ fn under(
             smithay::desktop::utils::under_from_surface_tree(
                 menu,
                 location,
-                *at,
+                at.loc,
                 smithay::desktop::WindowSurfaceType::ALL,
             )
         })
@@ -523,7 +523,7 @@ pub(crate) mod played {
     use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
     use wayland_protocols::wp::pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1};
     use wayland_protocols::wp::relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1};
-    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+    use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
 
     /// A host with nothing to draw with and nobody attached, and nothing run but what a test asks of it.
     pub struct Played {
@@ -549,6 +549,8 @@ pub(crate) mod played {
         notches: Vec<i32>,
         /// What its windows were told to be: across, down, and in which states.
         told: Vec<(i32, i32, Vec<xdg_toplevel::State>)>,
+        /// Where its menus were told to be: from their window's corner, and how large.
+        placed: Vec<(i32, i32, i32, i32)>,
     }
 
     pub struct Client {
@@ -628,12 +630,38 @@ pub(crate) mod played {
             says(&toplevel);
             surface.commit();
             self.turn(client);
-            Shown { surface, _xdg: xdg, toplevel }
+            Shown { surface, xdg, toplevel }
+        }
+
+        /// A menu of the window's, asked for to the right of and below this place, which may be moved and made smaller as is
+        /// needed: where it was told to be, with a picture in it that is so large. It is there for as long as it is kept.
+        pub fn menu(&mut self, client: &mut Client, shown: &Shown, at: (i32, i32), size: (i32, i32)) -> ((i32, i32, i32, i32), Menu) {
+            let qh = client.queue.handle();
+            let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor", 4);
+            let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 3);
+            let positioner = wm.create_positioner(&qh, ());
+            positioner.set_size(size.0, size.1);
+            positioner.set_anchor_rect(at.0, at.1, 1, 1);
+            positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+            positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+            positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::all());
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let menu = Menu { popup: xdg.get_popup(Some(&shown.xdg), &positioner, &qh, ()), xdg, surface };
+            menu.surface.commit();
+            self.turn(client);
+            let told = client.seen.placed.pop().expect("told where to be");
+            self.drawn_in(client, &menu.surface, told.2, told.3);
+            (told, menu)
         }
 
         /// A picture of this size in it.
         pub fn drawn(&mut self, client: &mut Client, shown: &Shown, width: i32, height: i32) {
-            let (qh, surface) = (client.queue.handle(), &shown.surface);
+            self.drawn_in(client, &shown.surface, width, height);
+        }
+
+        fn drawn_in(&mut self, client: &mut Client, surface: &wl_surface::WlSurface, width: i32, height: i32) {
+            let qh = client.queue.handle();
             let shm: wl_shm::WlShm = client.bind("wl_shm", 1);
             // SAFETY: a new descriptor, owned from here.
             let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"played".as_ptr(), libc::MFD_CLOEXEC)) });
@@ -648,8 +676,22 @@ pub(crate) mod played {
 
     pub struct Shown {
         pub surface: wl_surface::WlSurface,
-        _xdg: xdg_surface::XdgSurface,
+        xdg: xdg_surface::XdgSurface,
         pub toplevel: xdg_toplevel::XdgToplevel,
+    }
+
+    pub struct Menu {
+        popup: xdg_popup::XdgPopup,
+        xdg: xdg_surface::XdgSurface,
+        surface: wl_surface::WlSurface,
+    }
+
+    impl Drop for Menu {
+        fn drop(&mut self) {
+            self.popup.destroy();
+            self.xdg.destroy();
+            self.surface.destroy();
+        }
     }
 
     impl Client {
@@ -723,6 +765,14 @@ pub(crate) mod played {
         }
     }
 
+    impl Dispatch<xdg_popup::XdgPopup, ()> for Seen {
+        fn event(seen: &mut Self, _: &xdg_popup::XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_popup::Event::Configure { x, y, width, height } = event {
+                seen.placed.push((x, y, width, height));
+            }
+        }
+    }
+
     impl Dispatch<wl_pointer::WlPointer, ()> for Seen {
         fn event(seen: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             if let wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } = event {
@@ -752,6 +802,7 @@ pub(crate) mod played {
     delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
     delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
     delegate_noop!(Seen: ignore xdg_wm_base::XdgWmBase);
+    delegate_noop!(Seen: ignore xdg_positioner::XdgPositioner);
     delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
     delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
 }
