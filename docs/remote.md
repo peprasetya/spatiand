@@ -1239,6 +1239,11 @@ should not depend on a single mechanism:
   Wayland says no further key events arrive after a leave, so the release would never come.
 - The host lets go of everything when a session disconnects, rather than leaving an
   application holding a button because someone walked out of range mid-click.
+- Since 2027-01-01 no key is down on a host once the session has moved its keyboard, but those that it
+  says again with that (a Shift held still), and a mouse button goes with the window it went down in. A
+  Mac used as the device lost the release of Command at every Command-Tab out of a host's window, which
+  left Control down on the host (it lets go of it itself as well now); and a button down in a window that closed kept the pointer there, so that
+  the next window heard neither of it nor of the first click. The Mac's host does the same (docs/mac.md).
 
 **[verified]** against a sandboxed host with `probe-session`: hello, catalogue, launch and a
 mid-session resize all arrive over the one stream, and the host logs

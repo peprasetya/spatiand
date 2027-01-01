@@ -157,6 +157,10 @@ final class VideoView: NSView {
         }
     }
 
+    /// **What is down as the keyboard goes elsewhere is let go of**: macOS tells another program of it as it comes up. After
+    /// Command-Tab the host had Control down, and the next Command was not said, as it counted as down here as well.
+    func letGoOfKeys() { Array(down).forEach(release) }
+
     private func key(_ event: NSEvent, pressed: Bool) {
         let keyCode = event.keyCode
         guard pressed else { release(keyCode); return }
@@ -358,7 +362,10 @@ final class RemoteWindow: NSObject, NSWindowDelegate, RemoteSurface {
     }
 
     func windowDidBecomeKey(_ note: Notification) { onFocus?(id, true) }
-    func windowDidResignKey(_ note: Notification) { onFocus?(id, false) }
+    func windowDidResignKey(_ note: Notification) {
+        view.letGoOfKeys()
+        onFocus?(id, false)
+    }
 
     /// Resizing asks the host for that many pixels as the frame is dragged, not once it is let
     /// go: the application lays itself out for the shape it is given, which is what makes this a

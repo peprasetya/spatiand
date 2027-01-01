@@ -34,6 +34,29 @@ enum MacInput {
     private static let windowUnderPointer = CGEventField(rawValue: 91)!
     private static let windowThatCanHandle = CGEventField(rawValue: 92)!
 
+    /// **What is made up here says itself which modifiers are held, and above all that none is.** An event that does not
+    /// has those macOS counts as held for its source, and a key posted with Shift can leave that one held there (what the
+    /// room's keys met on 2026-12-05: `RoomWindows.keyFlags`). A device's every click here was a Shift-click, a list
+    /// selected from one row to the next, and nothing at this Mac ended it, neither its own keyboard nor the program
+    /// started again (2027-01-01): a source of one's own hears of neither. `--selftest-local --with-a-capital` says whether macOS does so.
+    static func mouseEvent(_ type: CGEventType, button: CGMouseButton, at point: CGPoint, clicks: Int, flags: CGEventFlags) -> CGEvent? {
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return nil }
+        event.flags = flags
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, clicks)))
+        return event
+    }
+
+    /// The same of the wheel, in pixels.
+    static func wheelEvent(dx: Int32, dy: Int32, at point: CGPoint) -> CGEvent? {
+        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return nil }
+        event.flags = []
+        event.location = point
+        return event
+    }
+
+    /// What macOS counts as held for what is made up here: for `--selftest-local --with-a-capital`, which says it.
+    static var heldByMacOS: CGEventFlags { CGEvent(source: source)?.flags ?? [] }
+
     private static func address(_ event: CGEvent, window: CGWindowID, pid: pid_t) {
         event.setIntegerValueField(windowUnderPointer, value: Int64(window))
         event.setIntegerValueField(windowThatCanHandle, value: Int64(window))
@@ -118,9 +141,7 @@ enum MacInput {
         if ![.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged].contains(type) {
             CGWarpMouseCursorPosition(point)
         }
-        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
-        if !flags.isEmpty { event.flags = flags }
-        event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, clicks)))
+        guard let event = mouseEvent(type, button: button, at: point, clicks: clicks, flags: flags) else { return }
         event.setIntegerValueField(.eventSourceUserData, value: spatiandEventMark)
         event.post(tap: .cghidEventTap)
     }
@@ -128,8 +149,7 @@ enum MacInput {
     /// The wheel, where the real pointer is put: which is where the system scrolls.
     static func realScroll(dx: Int32, dy: Int32, at point: CGPoint) {
         CGWarpMouseCursorPosition(point)
-        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return }
-        event.location = point
+        guard let event = wheelEvent(dx: dx, dy: dy, at: point) else { return }
         event.setIntegerValueField(.eventSourceUserData, value: spatiandEventMark)
         event.post(tap: .cghidEventTap)
     }
@@ -157,8 +177,7 @@ enum MacInput {
         let x = dx + scrollCarry.x, y = dy + scrollCarry.y
         let px = x.rounded(), py = y.rounded()
         scrollCarry = (x - px, y - py)
-        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(py), wheel2: Int32(px), wheel3: 0) else { return }
-        event.location = point
+        guard let event = wheelEvent(dx: Int32(px), dy: Int32(py), at: point) else { return }
         event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(py))
         event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(px))
@@ -172,15 +191,13 @@ enum MacInput {
 
     /// A mouse event at `point` (the global space, points) for a window.
     static func mouse(_ type: CGEventType, button: CGMouseButton, at point: CGPoint, clicks: Int, window: CGWindowID, pid: pid_t) {
-        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
-        event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, clicks)))
+        guard let event = mouseEvent(type, button: button, at: point, clicks: clicks, flags: []) else { return }
         address(event, window: window, pid: pid)
     }
 
     /// The wheel, in pixels: vertical then horizontal.
     static func scroll(dx: Int32, dy: Int32, at point: CGPoint, window: CGWindowID, pid: pid_t) {
-        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return }
-        event.location = point
+        guard let event = wheelEvent(dx: dx, dy: dy, at: point) else { return }
         address(event, window: window, pid: pid)
     }
 

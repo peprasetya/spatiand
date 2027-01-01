@@ -100,6 +100,25 @@ enum LocalTests {
         check("a button down in a window that goes is let go of", up.buttons == [0x110] && !hands.released(button: 0x110) && hands.buttons.count == 1)
         up = hands.letGo(of: nil)
         check("a session that leaves lets go of all of it", up.buttons == [0x111] && up.keys.isEmpty && hands.keys.isEmpty && hands.buttons.isEmpty)
+        // A Shift whose letting go never came, and a key beside it: neither is down once the keyboard has gone elsewhere.
+        hands.pressed(key: 42, in: 6)
+        hands.pressed(key: 17, in: 6)
+        hands.posted(key: 17, as: w)
+        hands.pressed(button: 0x110, in: 6)
+        check("a keyboard that goes elsewhere lets go of its keys alone", hands.letGoOfKeys() == [w] && hands.keys.isEmpty && hands.letGoOfKeys().isEmpty && hands.buttons.count == 1)
+
+        // --- what is made up for a device says itself what is held (`MacInput.mouseEvent`): the events are made, and none posted.
+        // **Only with `--with-a-capital` beside it, by hand**, a capital is typed first, to this program and no other, by which
+        // macOS may count Shift as held from then on: whether it does is said. (An install runs these tests, and types nothing.)
+        if CommandLine.arguments.contains("--with-a-capital") {
+            for down in [true, false] { MacInput.key(code: 0, flags: .shift, down: down, pid: getpid()) }
+            usleep(100_000)
+            print("note  after a capital macOS counts Shift as \(MacInput.heldByMacOS.contains(.maskShift) ? "held" : "up") for what is made up")
+        }
+        let bare: [CGEvent?] = [MacInput.mouseEvent(.leftMouseDown, button: .left, at: .zero, clicks: 1, flags: []), MacInput.wheelEvent(dx: 0, dy: 1, at: .zero)]
+        let any: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
+        check("a click with nothing held is no Shift-click, whatever was typed before", bare.allSatisfy { $0.map { $0.flags.isDisjoint(with: any) } ?? false })
+        check("and one with Shift held is", MacInput.mouseEvent(.leftMouseDown, button: .left, at: .zero, clicks: 1, flags: .maskShift)?.flags.intersection(any) == .maskShift)
 
         // --- another tab of a window, to the room and to a device alike (`MacWindows.isTab`); windows
         // that are not there, so that their places are the ones given

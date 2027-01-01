@@ -208,9 +208,9 @@ pub struct Host {
     pub x_server: Option<crate::xwayland::Running>,
     /// When one was last tried, or last ended ([`crate::xwayland::for_an_application`]). None in a host that starts none.
     pub x_server_tried: Option<std::time::Instant>,
-    /// Pointer buttons a session has pressed and not released, so they can be let go of if
-    /// it leaves while one is down. See `input::release_everything`.
-    pub held_buttons: Vec<u32>,
+    /// Pointer buttons a session has pressed and not released, and the window each went down in, so they can be let go of
+    /// if it leaves while one is down, or the window goes. See `input::release_everything`.
+    pub held_buttons: Vec<(WindowId, u32)>,
     /// The X server as it was last typed into, and the keys that are down in it.
     pub x11_typed: Option<crate::x_server::Typed>,
     /// Where the session last put the pointer, and what it was over there, so a movement can
@@ -515,6 +515,7 @@ impl Host {
             log::info!("window {} closed", id.0);
             self.departed.push(*id);
         }
+        crate::input::windows_gone(self, &gone);
         gone
     }
 

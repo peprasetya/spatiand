@@ -5,7 +5,8 @@
 //  another window in its place. The keyboard and the mouse are one for all of this Mac's windows, so
 //  what is let go of is let go of whatever has become of its window, as on a Linux host (its
 //  `input::apply`), and what is down in a window that goes is let go of with it, as in this Mac's own
-//  room (`RoomWindows.letGoOfPress`): of a mouse button nothing more is said by then.
+//  room (`RoomWindows.letGoOfPress`): of a mouse button nothing more is said by then. Nor is a key down
+//  any more once the device moves its keyboard, unless it says so again (`letGoOfKeys`).
 //
 //  Only the account of it: nothing here posts anything, `MacHost` does, on the main thread, where
 //  the one it has is kept. `--selftest-local` holds it to its cases.
@@ -43,6 +44,15 @@ struct SessionHands {
 
     /// Let go of: whether it was down.
     mutating func released(button: Int) -> Bool { buttons.removeValue(forKey: button) != nil }
+
+    /// Every key that is down: no longer down, and to be let go of here. The buttons stay as they are.
+    mutating func letGoOfKeys() -> [Posted] {
+        var up: [Posted] = []
+        for (key, _) in keys {
+            if let this = released(key: key) { up.append(this) }
+        }
+        return up
+    }
 
     /// Everything down in this window, or (nil) in any: no longer down, and to be let go of here.
     mutating func letGo(of window: UInt16?) -> (keys: [Posted], buttons: [Int]) {

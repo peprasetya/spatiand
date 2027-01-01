@@ -539,7 +539,16 @@ seen on one**, but for the click's count and the shape of the messages, which ar
 `spatiand-mac-core`, and `SessionHands`, whose cases are in `--selftest-local`.
 
 * What is let go of is let go of though its window has closed, and what is down in a window that goes,
-  or as the Mac is locked, is let go of with it (`SessionHands`, `MacHost.letGo`).
+  or as the Mac is locked, is let go of with it (`SessionHands`, `MacHost.letGo`). Nor is a key down any
+  more once the device moves its keyboard, but those it says again (2027-01-01).
+* **Every event made up for a device says which modifiers are held**, also that none is (2027-01-01). A
+  click with nothing held said nothing, and macOS put in what it counts as held for Spatiand's own source
+  of events. The owner's clicks from a Deck were Shift-clicks in a Mac's window for a quarter of an hour,
+  with no break in the link, whatever he pressed on the Mac's keyboard and though he started the program
+  again; then it was over by itself. That a capital or a "?" typed on the device begins it, and the next
+  plain key ends it, fits all of that and what the room's keys met on 2026-12-05. It was **not seen
+  happening on the Mac**: `--selftest-local --with-a-capital`, by hand, types a capital to itself alone and
+  says what macOS counts as held after it. (An install's `--selftest-local` types nothing.)
 * A listing of windows that fails is not a listing of nothing, and one that comes back short is held
   against the window server's own (`MacWindows.listing`).
 * A capture macOS ends is begun anew while its window is open; one stopped at the Mac, or that ends

@@ -1638,7 +1638,11 @@ final class MacHost {
             }
         case "Focus":
             focus = windowNumber(fields)
-            if focus != repeating?.window { stopRepeating() }
+            stopRepeating()
+            // **Nothing is down after it but what the device says is**, which is said anew with it of a Shift that is
+            // held still; as on a Linux host (its `input::focus`). What was let go of elsewhere meanwhile nobody may
+            // ever say.
+            for key in hands.letGoOfKeys() { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
             // The one being used counts for more of the limit.
             rebudget()
             if let id = focus, let s = shared[id] {

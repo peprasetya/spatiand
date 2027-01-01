@@ -24,21 +24,7 @@ use crate::state::Host;
 /// Nothing else will, so this does.
 pub fn release_everything(host: &mut Host, time_ms: u32) {
     let held = std::mem::take(&mut host.held_buttons);
-    if let Some(pointer) = host.seat.get_pointer() {
-        for button in held {
-            pointer.button(
-                host,
-                &ButtonEvent {
-                    button,
-                    state: ButtonState::Released,
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: time_ms,
-                },
-            );
-        }
-        pointer.frame(host);
-        crate::x_server::at_a_button(&host.seat);
-    }
+    let_go_of_buttons(host, held, time_ms);
     // The next session's pointer comes in somewhere else, and that is no movement: a locked one, which is told of movement
     // alone, was told of one across the window, and a game's view was thrown round by it.
     if let Some((_, _, last)) = &mut host.pointer_last {
@@ -51,23 +37,46 @@ pub fn release_everything(host: &mut Host, time_ms: u32) {
         // session that comes back finds Control or Shift held in the first window it types
         // in, with no release ever coming, since the press was the old connection's. Released
         // while the window still has the focus, so it hears each one as a release.
-        for key in keyboard.pressed_keys() {
-            keyboard.input::<(), _>(
-                host,
-                key,
-                KeyState::Released,
-                SERIAL_COUNTER.next_serial(),
-                time_ms,
-                |_, _, _| FilterResult::Forward,
-            );
-        }
+        let_go_of_keys(host, time_ms);
         // Keyboard focus going away is what tells a client its keys are no longer held; XWayland
         // turns it into the release an X11 client is waiting for.
         keyboard.set_focus(host, None, SERIAL_COUNTER.next_serial());
     }
 }
 
+fn let_go_of_buttons(host: &mut Host, held: Vec<(WindowId, u32)>, time: u32) {
+    let Some(pointer) = host.seat.get_pointer().filter(|_| !held.is_empty()) else {
+        return;
+    };
+    for (_, button) in held {
+        pointer.button(host, &ButtonEvent { button, state: ButtonState::Released, serial: SERIAL_COUNTER.next_serial(), time });
+    }
+    pointer.frame(host);
+    crate::x_server::at_a_button(&host.seat);
+}
+
+/// Every key that is down, as the window that has the keyboard hears it.
+fn let_go_of_keys(host: &mut Host, time: u32) {
+    let Some(keyboard) = host.seat.get_keyboard() else {
+        return;
+    };
+    for key in keyboard.pressed_keys() {
+        keyboard.input::<(), _>(host, key, KeyState::Released, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+    }
+}
+
+/// **A mouse button that is down in a window that goes is let go of with it**: a session says nothing more of it. The pointer
+/// stayed that window's, and whatever it was over next heard neither of it nor of the next click. (Its keys the session does say.)
+pub fn windows_gone(host: &mut Host, gone: &[WindowId]) {
+    let held: Vec<_> = host.held_buttons.extract_if(.., |(window, _)| gone.contains(window)).collect();
+    let_go_of_buttons(host, held, 0);
+}
+
 /// The session moved its keyboard: to one of the windows here, or off all of them.
+///
+/// **Nothing is down after it but what the session says is**, which is said anew with it of a Shift or a Control that is held
+/// still. What was let go of elsewhere meanwhile nobody may ever say: Command-Tab on a Mac, out of a window of this host's, left
+/// Control down here, and every key after it was a shortcut.
 ///
 /// Acted on when it is said, not when the first key arrives: an application that has not yet
 /// become the active window ignores a shortcut, so a first key that was Ctrl+Shift+V pasted
@@ -75,6 +84,7 @@ pub fn release_everything(host: &mut Host, time_ms: u32) {
 /// a window here that still believed itself active would draw a caret nobody is typing into.
 pub fn focus(host: &mut Host, window: Option<WindowId>) {
     host.session_focus = window;
+    let_go_of_keys(host, 0);
     let target = window.and_then(|w| {
         host.windows
             .iter()
@@ -187,26 +197,31 @@ fn under_the_pointer_again(
 
 /// Apply one event to one window.
 pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
-    let Some(target) = host.windows.iter().find(|t| t.id == window).map(|t| t.window.clone())
-    else {
-        // **A key let go of is let go of, whatever window it was for.** The keyboard is one for
+    let target = host.windows.iter().find(|t| t.id == window).map(|t| t.window.clone());
+    let Some((target, surface)) = target.and_then(|target| Some((target.clone(), crate::state::surface_of(&target)?))) else {
+        // **What is let go of is let go of, whatever window it was for.** The keyboard is one for
         // every window, and a key still down on it after its window closed -- Control, when a
         // shortcut closed it -- was held for ever, every key after it a shortcut (2026-11-10).
-        if let Input::Key { code, pressed: false } = input {
-            if let Some(keyboard) = host.seat.get_keyboard() {
-                keyboard.input::<(), _>(
-                    host,
-                    smithay::input::keyboard::Keycode::from(code.wrapping_add(8)),
-                    KeyState::Released,
-                    SERIAL_COUNTER.next_serial(),
-                    time_ms,
-                    |_, _, _| FilterResult::Forward,
-                );
+        // (Nor is it lost where the window is there, and an X11 one has no surface yet or any more.)
+        match input {
+            Input::Key { code, pressed: false } => {
+                if let Some(keyboard) = host.seat.get_keyboard() {
+                    keyboard.input::<(), _>(
+                        host,
+                        smithay::input::keyboard::Keycode::from(code.wrapping_add(8)),
+                        KeyState::Released,
+                        SERIAL_COUNTER.next_serial(),
+                        time_ms,
+                        |_, _, _| FilterResult::Forward,
+                    );
+                }
             }
+            Input::Button { button, pressed: false } => {
+                let held = host.held_buttons.extract_if(.., |(_, held)| *held == button).collect();
+                let_go_of_buttons(host, held, time_ms);
+            }
+            _ => {}
         }
-        return;
-    };
-    let Some(surface) = crate::state::surface_of(&target) else {
         return;
     };
 
@@ -370,12 +385,9 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                     }
                 }
             }
+            host.held_buttons.retain(|(_, held)| *held != button);
             if pressed {
-                if !host.held_buttons.contains(&button) {
-                    host.held_buttons.push(button);
-                }
-            } else {
-                host.held_buttons.retain(|held| *held != button);
+                host.held_buttons.push((window, button));
             }
             pointer.button(
                 host,
@@ -889,5 +901,55 @@ mod tests {
         }
         played.turn(&mut client);
         assert_eq!(client.notches(), [1, 1, -2]);
+    }
+
+    /// **A key whose letting go never came is up once the keyboard goes elsewhere**, or nowhere, and once the session has left:
+    /// Shift, held for ever, made a selection of every click.
+    #[test]
+    fn a_shift_whose_release_was_lost_is_not_held_for_ever() {
+        const SHIFT: u32 = 42;
+        let mut played = played::a_host();
+        let mut client = played.client();
+        let (one, _shown) = played.window(&mut client);
+        let (other, _shown) = played.window(&mut client);
+        let keyboard = played.host.seat.get_keyboard().unwrap();
+        let held = || (keyboard.pressed_keys().len(), keyboard.modifier_state().shift);
+        let elsewhere: [fn(&mut Host, WindowId); 3] =
+            [|host, other| focus(host, Some(other)), |host, _| focus(host, None), |host, _| release_everything(host, 0)];
+        for goes in elsewhere {
+            focus(&mut played.host, Some(one));
+            apply(&mut played.host, one, Input::Key { code: SHIFT, pressed: true }, 0);
+            assert_eq!(held(), (1, true));
+            goes(&mut played.host, other);
+            assert_eq!(held(), (0, false));
+        }
+        // One that is held still is said anew, and counts.
+        focus(&mut played.host, Some(other));
+        apply(&mut played.host, other, Input::Key { code: SHIFT, pressed: true }, 0);
+        assert_eq!(held(), (1, true));
+    }
+
+    /// **A button that is down in a window that closes does not keep the pointer there**: the window beside it has it.
+    #[test]
+    fn a_button_down_in_a_window_that_closes_is_let_go_of() {
+        let mut played = played::a_host();
+        let mut client = played.client();
+        let (question, shown) = played.window(&mut client);
+        let (page, _shown) = played.window(&mut client);
+        let _pointer = client.listens();
+        played.turn(&mut client);
+        apply(&mut played.host, question, Input::Motion { x: 10.0, y: 10.0 }, 0);
+        apply(&mut played.host, question, Input::Button { button: 0x110, pressed: true }, 0);
+        played.turn(&mut client);
+        client.pointed();
+        shown.toplevel.destroy();
+        played.turn(&mut client);
+        assert!(played.host.windows.iter().all(|window| window.id != question));
+        assert_eq!(played.host.held_buttons, []);
+        // (And said of it after all, as an older session may: nothing more.)
+        apply(&mut played.host, question, Input::Button { button: 0x110, pressed: false }, 0);
+        apply(&mut played.host, page, Input::Motion { x: 20.0, y: 30.0 }, 0);
+        played.turn(&mut client);
+        assert_eq!(client.pointed().0, [(20.0, 30.0)]);
     }
 }
