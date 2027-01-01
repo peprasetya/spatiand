@@ -1238,6 +1238,8 @@ mod tests {
     /// with the engine off — and an engine cannot be started in a test, since it opens a real
     /// connection to the machine's audio server. What is under test is which of them `forget`
     /// decides to keep, and that is all bookkeeping.
+    // (Linux alone: which processes still run, and whose child each is, is read from /proc. macOS has none.)
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
     #[test]
     fn a_sink_outlives_the_window_that_first_claimed_it() {
         let mut audio = Audio::new(false, Directness::default());
@@ -1355,6 +1357,8 @@ mod tests {
 
     /// The same, on real processes: a chain twelve deep, the way a game hangs below Steam, its
     /// launch's environment inherited all the way down.
+    // (Linux alone: the chain and the environment are read from /proc. macOS has none.)
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
     #[test]
     fn a_real_process_twelve_levels_down_finds_the_launch_and_its_environment() {
         use std::os::unix::process::CommandExt;

@@ -1382,6 +1382,8 @@ mod tests {
     /// process in the Steam runtime reports one `NSpid` and the initial namespace -- so the
     /// process id on a window is a process id here. A test that made up an environment instead
     /// of reading one would prove none of that.
+    // (Linux alone: the environment is read from /proc. macOS has none.)
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
     #[test]
     fn a_process_that_carries_a_steam_id_is_known_by_the_game() {
         let mut child = std::process::Command::new("sleep")
