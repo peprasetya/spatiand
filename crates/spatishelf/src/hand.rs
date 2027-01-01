@@ -796,7 +796,7 @@ impl Shelf {
     /// The name typed is the thing's new name.
     pub(crate) fn finish_rename(&mut self) {
         let Some(r) = self.win.renaming.take() else { return };
-        let name = r.field.text.trim().to_string();
+        let name = crate::proto::typed_name(&r.field.text).to_string();
         if name.is_empty() || name == crate::proto::shown(&r.name) {
             return;
         }

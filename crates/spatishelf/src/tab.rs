@@ -242,6 +242,39 @@ fn whole(place: &Place) -> String {
     }
 }
 
+/// A folder of this machine as rclone is told of it, which is in JSON, and so in text: itself, or
+/// for one whose path is not text (see `proto::text_of`) a link to it in SpatiShelf's cache, gone
+/// again with this. Told the path as it is held here, rclone made a folder of that name, with what
+/// was copied in it, beside the one it was for.
+struct Told {
+    place: Place,
+    link: Option<PathBuf>,
+}
+
+impl Told {
+    fn of(folder: &Place, links: &Path) -> io::Result<Told> {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let real = match folder {
+            Place::Local(p) if proto::path_of(p) != Path::new(p) => proto::path_of(p),
+            _ => return Ok(Told { place: folder.clone(), link: None }),
+        };
+        std::fs::create_dir_all(links)?;
+        let link = links.join(format!("folder-{}-{}", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        // (One of a tab of the same number that was ended before it took it away.)
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(real, &link)?;
+        Ok(Told { place: Place::Local(proto::text_of(link.as_os_str())), link: Some(link) })
+    }
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        if let Some(link) = &self.link {
+            let _ = std::fs::remove_file(link);
+        }
+    }
+}
+
 /// Remote folders rclone has just changed, let go of in the storage service's WebDAV view
 /// (`Storage::forget_folders`): without it SpatiLoupe or SpatiReel reading a file there through
 /// it, or a listing through it, is up to half a minute behind -- a file moved over another read
@@ -438,14 +471,15 @@ fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Sto
     // Beside what is there by the name already, numbered, as on this machine: rclone's copies
     // and moves write over a file of the name and merge into a folder of it.
     let name = free_among(&name, |n| found(&into.join(n), &storage).map(|f| f.is_some()))?;
+    let told = Told::of(into, &crate::openwith::cache_dir().join("folders")).map_err(|e| e.to_string())?;
     let done = if dir {
-        let target = whole(&into.join(&name));
+        let target = whole(&told.place.join(&name));
         let method = if moving { "sync/move" } else { "sync/copy" };
         rclone_job(&storage, method, json!({"srcFs": whole(item), "dstFs": target, "createEmptySrcDirs": true, "deleteEmptySrcDirs": moving}), &what, report)
     } else {
         let (src_fs, src_name) = fs_and_name(item);
         let method = if moving { "operations/movefile" } else { "operations/copyfile" };
-        rclone_job(&storage, method, json!({"srcFs": src_fs, "srcRemote": src_name, "dstFs": whole(into), "dstRemote": name}), &what, report)
+        rclone_job(&storage, method, json!({"srcFs": src_fs, "srcRemote": src_name, "dstFs": whole(&told.place), "dstRemote": name}), &what, report)
     };
     // Even after a failure part of it may have been done.
     let mut changed = vec![into.clone()];
@@ -537,6 +571,7 @@ fn run_op(op: Op, storage: &Mutex<Option<Storage>>, report: &mut dyn FnMut(u64, 
         }),
         Op::EmptyTrash => crate::trash::empty(),
         Op::Fetch { item, into } => {
+            crate::opening::let_go_of_old(&crate::opening::fetched_dir(), std::time::SystemTime::now());
             std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
             let storage = storage_or(storage)?;
             let (fs, name) = fs_and_name(&item);
@@ -938,6 +973,30 @@ mod tests {
         can.restore(&trashed.path().unwrap()).unwrap();
         assert_eq!(std::fs::read(dir.join(os(b"caf\xe9.txt"))).unwrap(), b"latin-1");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rclone_is_told_a_folder_whose_name_is_not_text_by_a_link_to_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("told");
+        let links = dir.join("links");
+        let odd = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&odd).unwrap();
+        let told = Told::of(&place_at(&odd), &links).unwrap();
+        // What rclone is told is text, and what it makes there is made in the folder itself.
+        let Place::Local(way) = told.place.clone() else { panic!() };
+        assert!(Path::new(&way).starts_with(&links));
+        std::fs::create_dir_all(Path::new(&whole(&told.place.join("Papers")))).unwrap();
+        assert!(odd.join("Papers").is_dir());
+        drop(told);
+        assert_eq!(std::fs::read_dir(&links).unwrap().count(), 0);
+        assert!(odd.join("Papers").is_dir());
+        // Any other is told as it is, a remote's too.
+        for place in [place_at(&dir.join("caf\u{e9}")), Place::Remote("Cloud".into(), "Papers".into())] {
+            assert_eq!(Told::of(&place, &dir.join("none")).unwrap().place, place);
+        }
+        assert!(!dir.join("none").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

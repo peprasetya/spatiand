@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use spatiand_app::ui::{Icon, Row, Texture};
 
@@ -142,9 +143,40 @@ fn streams(app: &openwith::App, place: &Place) -> bool {
 /// How many things are opened at once without asking first.
 const OPEN_WITHOUT_ASKING: usize = 10;
 
+/// Where remotes' files fetched for applications are kept.
+pub fn fetched_dir() -> PathBuf {
+    openwith::cache_dir().join("opened")
+}
+
+/// How long a file fetched for an application is kept after it was last fetched or read.
+const FETCHED_KEPT: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// What is in `dir` and was neither fetched nor read for a while before `now` let go of, and the
+/// folders that leaves empty: fetched again when it is next opened. Done as another is fetched;
+/// without it every document ever opened stayed.
+pub fn let_go_of_old(dir: &Path, now: SystemTime) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            let_go_of_old(&entry.path(), now);
+            // (Refused while there is anything in it.)
+            let _ = std::fs::remove_dir(entry.path());
+            continue;
+        }
+        // (When it was changed is the remote's word for it; when it came is when the disk last
+        // changed what it knows of it.)
+        let used = UNIX_EPOCH + Duration::from_secs(meta.ctime().max(meta.atime()).max(0) as u64);
+        if now.duration_since(used).is_ok_and(|age| age > FETCHED_KEPT) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Where a remote's file is fetched to for an application that takes only files.
 fn fetched_into(place: &Place) -> PathBuf {
-    let mut dir = openwith::cache_dir().join("opened");
+    let mut dir = fetched_dir();
     if let Place::Remote(r, p) = place {
         dir = dir.join(r);
         if let Some((folder, _)) = p.rsplit_once('/') {
@@ -435,6 +467,40 @@ mod page_tests {
         let of = |name: &str| Place::Remote("NAS".into(), format!("Things/{name}"));
         assert!(streams(&app(true), &of("a.mkv")) && streams(&app(true), &of("a.mp3")));
         assert!(!streams(&app(true), &of("a.pdf")) && !streams(&app(false), &of("a.mkv")));
+    }
+
+    #[test]
+    fn a_fetched_file_is_let_go_of_a_while_after_it_was_last_used() {
+        let dir = std::env::temp_dir().join(format!("spatishelf-fetched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let papers = dir.join("Cloud/Papers");
+        std::fs::create_dir_all(&papers).unwrap();
+        std::fs::create_dir_all(dir.join("Cloud/Old")).unwrap();
+        let (now, day) = (SystemTime::now(), Duration::from_secs(24 * 3600));
+        let made = |path: PathBuf| {
+            std::fs::write(&path, b"x").unwrap();
+            // Last changed on the remote long ago, which says nothing of when it was fetched.
+            let times = std::fs::FileTimes::new().set_modified(now - 900 * day).set_accessed(now - 900 * day);
+            std::fs::File::options().write(true).open(&path).unwrap().set_times(times).unwrap();
+            path
+        };
+        let (read, unread) = (made(papers.join("read.odt")), made(dir.join("Cloud/Old/unread.odt")));
+        // A link out of it is not gone through.
+        let outside = std::env::temp_dir().join(format!("spatishelf-fetched-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let kept = made(outside.join("kept.odt"));
+        std::os::unix::fs::symlink(&outside, papers.join("link")).unwrap();
+
+        let_go_of_old(&dir, now + 6 * day);
+        assert!(read.exists() && unread.exists());
+        // One is read on the fifth day; on the eighth the other goes, and the folder it was alone in.
+        std::fs::File::options().write(true).open(&read).unwrap().set_times(std::fs::FileTimes::new().set_accessed(now + 5 * day)).unwrap();
+        let_go_of_old(&dir, now + 8 * day);
+        assert!(read.exists() && !unread.exists() && !dir.join("Cloud/Old").exists());
+        let_go_of_old(&dir, now + 13 * day);
+        assert!(!dir.join("Cloud").exists() && kept.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
     }
 
     #[test]

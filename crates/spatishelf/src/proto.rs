@@ -74,6 +74,13 @@ pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(os_of(text).as_bytes()).into_owned().into()
 }
 
+/// The name typed for a thing: as it was typed, the spaces at its ends too, which are a name's own
+/// (cut off, a new folder had another name than the one asked for, and a thing whose name ends in a
+/// space was renamed by leaving its name as it is). Nothing but spaces is no name.
+pub fn typed_name(text: &str) -> &str {
+    if text.trim().is_empty() { "" } else { text }
+}
+
 /// A place: a folder on this machine, or one on a remote (`remote:path`). A local path is
 /// held as `text_of` writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -398,6 +405,14 @@ impl Gather {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_what_was_typed_with_the_spaces_at_its_ends() {
+        assert_eq!(typed_name("Holiday "), "Holiday ");
+        assert_eq!(typed_name(" a b "), " a b ");
+        assert_eq!(typed_name("  "), "");
+        assert_eq!(typed_name(""), "");
+    }
 
     #[test]
     fn names_not_utf8_are_held_as_text_and_come_back_as_their_bytes() {

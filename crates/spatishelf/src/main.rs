@@ -2153,7 +2153,7 @@ impl Shelf {
                 }
                 let entered = ok.input(&input) || matches!(field.input(&input), Some(Typed::Entered));
                 if entered {
-                    let name = field.text.trim().to_string();
+                    let name = crate::proto::typed_name(&field.text).to_string();
                     let what = what.clone();
                     self.win.overlay = Overlay::None;
                     if name.is_empty() {
